@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local configuration and secrets
+.env
+.env.*
+*.local.yaml
+*.local.yml
+*.local.json
+
+# Experiment outputs
+results/*
+!results/.gitkeep
+logs/
+*.sqlite
+*.sqlite3
+*.db
+
+# External upstream repositories are tracked by manifest, not vendored in git.
+external/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
