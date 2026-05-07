@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+import time
 
 from s_memrl.config import LLMSettings
 
@@ -16,7 +17,13 @@ class ChatResponse:
 class OpenAIChatClient:
     """Small OpenAI-compatible chat wrapper that keeps secrets in env vars."""
 
-    def __init__(self, settings: LLMSettings):
+    def __init__(
+        self,
+        settings: LLMSettings,
+        *,
+        max_retries: int = 3,
+        retry_backoff_seconds: float = 1.0,
+    ):
         if not settings.api_key:
             raise ValueError(
                 f"Missing API key. Set the {settings.api_key_env} environment variable."
@@ -29,6 +36,8 @@ class OpenAIChatClient:
 
         self._settings = settings
         self._client = OpenAI(base_url=settings.base_url, api_key=settings.api_key)
+        self._max_retries = max_retries
+        self._retry_backoff_seconds = retry_backoff_seconds
 
     def chat(
         self,
@@ -39,8 +48,8 @@ class OpenAIChatClient:
         max_tokens: int | None = None,
     ) -> ChatResponse:
         model_name = model or self._settings.chat_model
-        completion = self._client.chat.completions.create(
-            model=model_name,
+        completion = self._create_with_retries(
+            model_name=model_name,
             messages=messages,
             temperature=self._settings.temperature if temperature is None else temperature,
             max_tokens=self._settings.max_tokens if max_tokens is None else max_tokens,
@@ -49,3 +58,25 @@ class OpenAIChatClient:
         usage = completion.usage.model_dump() if completion.usage is not None else {}
         return ChatResponse(content=choice.content or "", model=model_name, usage=usage)
 
+    def _create_with_retries(
+        self,
+        *,
+        model_name: str,
+        messages: list[dict[str, str]],
+        temperature: float,
+        max_tokens: int,
+    ) -> Any:
+        attempts = self._max_retries + 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return self._client.chat.completions.create(
+                    model=model_name,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+            except Exception:
+                if attempt >= attempts:
+                    raise
+                time.sleep(self._retry_backoff_seconds * attempt)
+        raise RuntimeError("unreachable retry loop state")
