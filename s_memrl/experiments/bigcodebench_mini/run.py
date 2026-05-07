@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 import argparse
 import csv
 import json
@@ -27,6 +27,12 @@ from s_memrl.utils import append_jsonl
 
 
 DEFAULT_TASK_IDS = ("BigCodeBench/1", "BigCodeBench/2", "BigCodeBench/3")
+ExperimentVariant = Literal["no_memory", "private_only", "social_memory"]
+EXPERIMENT_VARIANTS: tuple[ExperimentVariant, ...] = (
+    "no_memory",
+    "private_only",
+    "social_memory",
+)
 
 
 BCB_ROLES: tuple[AgentRole, ...] = (
@@ -127,19 +133,71 @@ def main() -> None:
     )
     parser.add_argument("--output", default="results/bigcodebench_mini_dev")
     parser.add_argument("--task-ids", nargs="*", default=list(DEFAULT_TASK_IDS))
+    parser.add_argument("--variant", choices=EXPERIMENT_VARIANTS, default="social_memory")
+    parser.add_argument(
+        "--variants",
+        nargs="*",
+        choices=EXPERIMENT_VARIANTS,
+        help="Run multiple variants and write aggregate results under the output directory.",
+    )
     parser.add_argument("--live-api", action="store_true")
     parser.add_argument("--timeout", type=int, default=12)
     args = parser.parse_args()
 
-    summary = run_experiment(
-        config_path=Path(args.config),
-        data_path=Path(args.data),
-        output_dir=Path(args.output),
-        task_ids=tuple(args.task_ids),
-        live_api=args.live_api,
-        timeout_seconds=args.timeout,
-    )
+    if args.variants:
+        summary = run_experiment_suite(
+            config_path=Path(args.config),
+            data_path=Path(args.data),
+            output_dir=Path(args.output),
+            task_ids=tuple(args.task_ids),
+            variants=tuple(args.variants),
+            live_api=args.live_api,
+            timeout_seconds=args.timeout,
+        )
+    else:
+        summary = run_experiment(
+            config_path=Path(args.config),
+            data_path=Path(args.data),
+            output_dir=Path(args.output),
+            task_ids=tuple(args.task_ids),
+            variant=args.variant,
+            live_api=args.live_api,
+            timeout_seconds=args.timeout,
+        )
     print(json.dumps(summary, indent=2, sort_keys=True))
+
+
+def run_experiment_suite(
+    *,
+    config_path: Path,
+    data_path: Path,
+    output_dir: Path,
+    task_ids: tuple[str, ...] = DEFAULT_TASK_IDS,
+    variants: tuple[ExperimentVariant, ...] = EXPERIMENT_VARIANTS,
+    live_api: bool = False,
+    timeout_seconds: int = 12,
+) -> dict[str, Any]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    summaries = []
+    for variant in variants:
+        variant_summary = run_experiment(
+            config_path=config_path,
+            data_path=data_path,
+            output_dir=output_dir / variant,
+            task_ids=task_ids,
+            variant=variant,
+            live_api=live_api,
+            timeout_seconds=timeout_seconds,
+        )
+        summaries.append(variant_summary)
+    _write_suite_metrics(output_dir / "aggregate_metrics.csv", summaries)
+    suite_summary = {
+        "mode": "live_api" if live_api else "oracle",
+        "output_dir": str(output_dir),
+        "variants": summaries,
+    }
+    (output_dir / "summary.md").write_text(_suite_summary_markdown(suite_summary), encoding="utf-8")
+    return suite_summary
 
 
 def run_experiment(
@@ -148,6 +206,7 @@ def run_experiment(
     data_path: Path,
     output_dir: Path,
     task_ids: tuple[str, ...] = DEFAULT_TASK_IDS,
+    variant: ExperimentVariant = "social_memory",
     live_api: bool = False,
     timeout_seconds: int = 12,
 ) -> dict[str, Any]:
@@ -155,10 +214,12 @@ def run_experiment(
     output_dir.mkdir(parents=True, exist_ok=True)
     tasks_by_id = load_tasks(data_path, task_ids)
     store = SQLiteMemoryStore(output_dir / "memory.sqlite")
-    seed_bcb_memories(store)
+    configure_bcb_memories(store, variant)
     chat_client = OpenAIChatClient(settings.llm) if live_api else OracleBigCodeBenchClient(tasks_by_id)
     critic = LLMMCACritic(chat_client, model=settings.critic.model, temperature=settings.critic.temperature)
     scheduler = LambdaScheduler()
+    top_k = 0 if variant == "no_memory" else settings.memory.top_k
+    alpha = 0.0 if variant == "no_memory" else settings.retrieval.alpha
 
     rows: list[dict[str, Any]] = []
     for index, task_id in enumerate(task_ids, start=1):
@@ -170,9 +231,10 @@ def run_experiment(
             chat_client=chat_client,
             store=store,
             scheduler=scheduler,
-            top_k=settings.memory.top_k,
-            alpha=settings.retrieval.alpha,
+            top_k=top_k,
+            alpha=alpha,
             q_floor=settings.retrieval.q_floor,
+            variant=variant,
             output_dir=output_dir,
         )
         final_code = extract_final_code(trajectory)
@@ -201,11 +263,14 @@ def run_experiment(
             retrieval_records=retrieval_records,
             critic_result=critic_result,
             private_rewards={role.agent_id: verification.score for role in BCB_ROLES},
+            promote_social_threshold=2.0 if variant != "social_memory" else 0.75,
+            demote_social_threshold=-2.0 if variant != "social_memory" else -0.4,
         )
         code_path = output_dir / "code_outputs" / f"{episode_id}.py"
         code_path.parent.mkdir(parents=True, exist_ok=True)
         code_path.write_text(final_code, encoding="utf-8")
         row = {
+            "variant": variant,
             "task_id": task_id,
             "episode_id": episode_id,
             "passed": int(verification.passed),
@@ -222,7 +287,7 @@ def run_experiment(
 
     _write_metrics(output_dir / "metrics.csv", rows)
     _write_memories(output_dir / "memories_final.jsonl", store)
-    summary = _summary(rows, output_dir, live_api)
+    summary = _summary(rows, output_dir, live_api, variant)
     (output_dir / "summary.md").write_text(_summary_markdown(summary), encoding="utf-8")
     return summary
 
@@ -237,6 +302,7 @@ def run_bcb_episode(
     top_k: int,
     alpha: float,
     q_floor: float | None,
+    variant: ExperimentVariant,
     output_dir: Path,
 ) -> tuple[EpisodeTrajectory, list]:
     task_id = task["task_id"]
@@ -254,6 +320,8 @@ def run_bcb_episode(
                 phase="review" if role.role == "Reviewer" else "implementation" if role.role == "Coder" else "planning",
             )
         )
+        if variant != "social_memory":
+            social_lambda = 0.0
         agent = PromptAgent(
             role=role,
             chat_client=chat_client,
@@ -350,7 +418,13 @@ def load_tasks(path: Path, task_ids: tuple[str, ...]) -> dict[str, dict[str, Any
     return found
 
 
-def seed_bcb_memories(store: SQLiteMemoryStore) -> None:
+def configure_bcb_memories(store: SQLiteMemoryStore, variant: ExperimentVariant) -> None:
+    if variant == "no_memory":
+        return
+    seed_bcb_memories(store, shared_planner_memory=variant == "social_memory")
+
+
+def seed_bcb_memories(store: SQLiteMemoryStore, *, shared_planner_memory: bool = True) -> None:
     existing = {item.memory_id for item in store.list_all()}
     memories = [
         MemoryItem(
@@ -363,7 +437,7 @@ def seed_bcb_memories(store: SQLiteMemoryStore) -> None:
             ),
             q_private=0.45,
             q_social=0.82,
-            tier="SHARED",
+            tier="SHARED" if shared_planner_memory else "PRIVATE",
         ),
         MemoryItem(
             memory_id="BCB-coder-complete-code",
@@ -428,12 +502,40 @@ def _write_memories(path: Path, store: SQLiteMemoryStore) -> None:
             f.write("\n")
 
 
-def _summary(rows: list[dict[str, Any]], output_dir: Path, live_api: bool) -> dict[str, Any]:
+def _write_suite_metrics(path: Path, summaries: list[dict[str, Any]]) -> None:
+    if not summaries:
+        return
+    with path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=["variant", "mode", "tasks", "passed", "pass_rate", "output_dir"],
+        )
+        writer.writeheader()
+        writer.writerows(
+            {
+                "variant": summary["variant"],
+                "mode": summary["mode"],
+                "tasks": summary["tasks"],
+                "passed": summary["passed"],
+                "pass_rate": summary["pass_rate"],
+                "output_dir": summary["output_dir"],
+            }
+            for summary in summaries
+        )
+
+
+def _summary(
+    rows: list[dict[str, Any]],
+    output_dir: Path,
+    live_api: bool,
+    variant: ExperimentVariant,
+) -> dict[str, Any]:
     total = len(rows)
     passed = sum(int(row["passed"]) for row in rows)
     return {
         "output_dir": str(output_dir),
         "mode": "live_api" if live_api else "oracle",
+        "variant": variant,
         "tasks": total,
         "passed": passed,
         "pass_rate": passed / total if total else 0.0,
@@ -446,12 +548,35 @@ def _summary_markdown(summary: dict[str, Any]) -> str:
             "# BigCodeBench Mini Summary",
             "",
             f"Mode: `{summary['mode']}`",
+            f"Variant: `{summary['variant']}`",
             f"Tasks: {summary['tasks']}",
             f"Passed: {summary['passed']}",
             f"Pass rate: {summary['pass_rate']:.3f}",
             "",
         ]
     )
+
+
+def _suite_summary_markdown(summary: dict[str, Any]) -> str:
+    lines = [
+        "# BigCodeBench Mini Ablation Summary",
+        "",
+        f"Mode: `{summary['mode']}`",
+        "",
+        "| Variant | Tasks | Passed | Pass rate |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for variant_summary in summary["variants"]:
+        lines.append(
+            "| {variant} | {tasks} | {passed} | {pass_rate:.3f} |".format(
+                variant=variant_summary["variant"],
+                tasks=variant_summary["tasks"],
+                passed=variant_summary["passed"],
+                pass_rate=variant_summary["pass_rate"],
+            )
+        )
+    lines.append("")
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":

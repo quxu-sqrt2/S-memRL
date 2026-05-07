@@ -64,13 +64,24 @@ Run the first real benchmark smoke test on the local BigCodeBench data copied fr
 python -m s_memrl.experiments.bigcodebench_mini.run --output results/bigcodebench_mini_oracle
 ```
 
+Run the BigCodeBench mini ablation suite in deterministic oracle mode:
+
+```bash
+python -m s_memrl.experiments.bigcodebench_mini.run \
+  --variants no_memory private_only social_memory \
+  --output results/bigcodebench_mini_ablation_oracle
+```
+
 Run the same BigCodeBench mini benchmark with the configured live API:
 
 ```bash
 export OPENAI_API_KEY="..."
 export OPENAI_BASE_URL="https://az.gptplus5.com/v1"
 export S_MEMRL_CHAT_MODEL="gpt-4o"
-python -m s_memrl.experiments.bigcodebench_mini.run --live-api --output results/bigcodebench_mini_live
+python -m s_memrl.experiments.bigcodebench_mini.run \
+  --live-api \
+  --variants no_memory private_only social_memory \
+  --output results/bigcodebench_mini_ablation_live
 ```
 
 The experiments write:
