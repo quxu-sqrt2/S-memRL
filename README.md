@@ -43,11 +43,30 @@ Run the first synthetic retrieval ablation:
 python -m s_memrl.experiments.synthetic_retrieval.run --output results/synthetic_retrieval_dev
 ```
 
-The experiment writes:
+Run the toy Planner/Coder/Reviewer collaboration loop in deterministic scripted mode:
+
+```bash
+python -m s_memrl.experiments.toy_collab.run --output results/toy_collab_dev
+```
+
+Run the same toy loop with the configured live OpenAI-compatible API:
+
+```bash
+export OPENAI_API_KEY="..."
+export OPENAI_BASE_URL="https://az.gptplus5.com/v1"
+export S_MEMRL_CHAT_MODEL="gpt-4o"
+python -m s_memrl.experiments.toy_collab.run --live-api --output results/toy_collab_live
+```
+
+The experiments write:
 
 - `metrics.csv`
 - `summary.md`
 - `memories.jsonl`
 - `cases.jsonl`
+- `memories_final.jsonl`
+- `trajectories/*.jsonl`
+- `retrieval_logs.jsonl`
+- `episode_summaries.jsonl`
 
 The `results/` directory is intentionally ignored by git except for `results/.gitkeep`.
