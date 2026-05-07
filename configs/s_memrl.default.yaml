@@ -1,0 +1,45 @@
+llm:
+  base_url_env: OPENAI_BASE_URL
+  api_key_env: OPENAI_API_KEY
+  chat_model_env: S_MEMRL_CHAT_MODEL
+  default_base_url: https://az.gptplus5.com/v1
+  default_chat_model: gpt-4o
+  temperature: 0.2
+  max_tokens: 1200
+
+memory:
+  backend: sqlite
+  path: results/dev/memory.sqlite
+  top_k: 3
+  experience_char_limit: 800
+
+retrieval:
+  alpha: 0.45
+  epsilon: 0.05
+  q_floor: -0.8
+
+lambda_scheduler:
+  mode: dynamic
+  min_lambda: 0.2
+  max_lambda: 0.85
+
+update:
+  lr_private: 0.3
+  lr_social: 0.3
+  promote_social_threshold: 0.75
+  promote_min_visits: 3
+  demote_social_threshold: -0.4
+
+critic:
+  model: gpt-4o
+  temperature: 0.0
+  max_retries: 2
+
+experiment:
+  language: en
+  max_turns: 4
+  roles:
+    - Planner
+    - Coder
+    - Reviewer
+
