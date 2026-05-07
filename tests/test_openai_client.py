@@ -68,3 +68,13 @@ def test_openai_chat_client_retries_transient_completion_errors():
     assert response.model == "fake-model"
     assert response.usage["completion_tokens"] == 3
     assert client._client.chat.completions.calls == 2
+
+
+def test_llm_settings_resolve_retry_environment(monkeypatch):
+    monkeypatch.setenv("S_MEMRL_CHAT_MAX_RETRIES", "9")
+    monkeypatch.setenv("S_MEMRL_CHAT_RETRY_BACKOFF_SECONDS", "0.25")
+
+    settings = LLMSettings()
+
+    assert settings.resolved_max_retries == 9
+    assert settings.resolved_retry_backoff_seconds == 0.25

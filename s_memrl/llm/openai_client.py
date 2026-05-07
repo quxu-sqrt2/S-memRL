@@ -21,8 +21,8 @@ class OpenAIChatClient:
         self,
         settings: LLMSettings,
         *,
-        max_retries: int = 3,
-        retry_backoff_seconds: float = 1.0,
+        max_retries: int | None = None,
+        retry_backoff_seconds: float | None = None,
     ):
         if not settings.api_key:
             raise ValueError(
@@ -36,8 +36,12 @@ class OpenAIChatClient:
 
         self._settings = settings
         self._client = OpenAI(base_url=settings.base_url, api_key=settings.api_key)
-        self._max_retries = max_retries
-        self._retry_backoff_seconds = retry_backoff_seconds
+        self._max_retries = settings.resolved_max_retries if max_retries is None else max_retries
+        self._retry_backoff_seconds = (
+            settings.resolved_retry_backoff_seconds
+            if retry_backoff_seconds is None
+            else retry_backoff_seconds
+        )
 
     def chat(
         self,

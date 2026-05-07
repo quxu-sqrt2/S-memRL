@@ -11,10 +11,14 @@ class LLMSettings:
     base_url_env: str = "OPENAI_BASE_URL"
     api_key_env: str = "OPENAI_API_KEY"
     chat_model_env: str = "S_MEMRL_CHAT_MODEL"
+    max_retries_env: str = "S_MEMRL_CHAT_MAX_RETRIES"
+    retry_backoff_env: str = "S_MEMRL_CHAT_RETRY_BACKOFF_SECONDS"
     default_base_url: str = "https://az.gptplus5.com/v1"
     default_chat_model: str = "gpt-4o"
     temperature: float = 0.2
     max_tokens: int = 1200
+    max_retries: int = 6
+    retry_backoff_seconds: float = 2.0
 
     @property
     def base_url(self) -> str:
@@ -27,6 +31,16 @@ class LLMSettings:
     @property
     def chat_model(self) -> str:
         return os.getenv(self.chat_model_env, self.default_chat_model)
+
+    @property
+    def resolved_max_retries(self) -> int:
+        raw = os.getenv(self.max_retries_env)
+        return self.max_retries if raw is None else int(raw)
+
+    @property
+    def resolved_retry_backoff_seconds(self) -> float:
+        raw = os.getenv(self.retry_backoff_env)
+        return self.retry_backoff_seconds if raw is None else float(raw)
 
 
 @dataclass(frozen=True)
@@ -131,4 +145,3 @@ def _build_experiment(values: dict[str, Any]) -> ExperimentSettings:
     if "roles" in values:
         values["roles"] = tuple(values["roles"])
     return _build_dataclass(ExperimentSettings, values)
-
