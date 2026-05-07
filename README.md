@@ -78,6 +78,8 @@ Run the same BigCodeBench mini benchmark with the configured live API:
 export OPENAI_API_KEY="..."
 export OPENAI_BASE_URL="https://az.gptplus5.com/v1"
 export S_MEMRL_CHAT_MODEL="gpt-4o"
+export S_MEMRL_CHAT_MAX_RETRIES="10"
+export S_MEMRL_CHAT_RETRY_BACKOFF_SECONDS="1"
 python -m s_memrl.experiments.bigcodebench_mini.run \
   --live-api \
   --variants no_memory private_only social_memory \
