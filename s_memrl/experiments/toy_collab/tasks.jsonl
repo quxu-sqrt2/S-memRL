@@ -1,0 +1,3 @@
+{"task_id": "toy_001", "prompt": "Implement a Python function normalize_whitespace(text) that collapses consecutive whitespace into single spaces.", "expected_terms": ["normalize_whitespace", "spaces"]}
+{"task_id": "toy_002", "prompt": "Implement a Python function safe_divide(a, b) that returns None when b is zero.", "expected_terms": ["safe_divide", "None"]}
+{"task_id": "toy_003", "prompt": "Implement a Python function clamp(value, lower, upper) that bounds a number inclusively.", "expected_terms": ["clamp", "lower", "upper"]}
