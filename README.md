@@ -29,3 +29,25 @@ export S_MEMRL_CHAT_MODEL="gpt-4o"
 
 Secrets must not be written into repository files.
 
+## Offline Verification
+
+The current implementation has an offline test suite and does not require an API key:
+
+```bash
+python -m pytest
+```
+
+Run the first synthetic retrieval ablation:
+
+```bash
+python -m s_memrl.experiments.synthetic_retrieval.run --output results/synthetic_retrieval_dev
+```
+
+The experiment writes:
+
+- `metrics.csv`
+- `summary.md`
+- `memories.jsonl`
+- `cases.jsonl`
+
+The `results/` directory is intentionally ignored by git except for `results/.gitkeep`.
