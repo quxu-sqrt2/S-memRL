@@ -1,0 +1,2 @@
+"""Small BigCodeBench collaboration benchmark."""
+

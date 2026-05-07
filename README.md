@@ -58,6 +58,21 @@ export S_MEMRL_CHAT_MODEL="gpt-4o"
 python -m s_memrl.experiments.toy_collab.run --live-api --output results/toy_collab_live
 ```
 
+Run the first real benchmark smoke test on the local BigCodeBench data copied from MemRL:
+
+```bash
+python -m s_memrl.experiments.bigcodebench_mini.run --output results/bigcodebench_mini_oracle
+```
+
+Run the same BigCodeBench mini benchmark with the configured live API:
+
+```bash
+export OPENAI_API_KEY="..."
+export OPENAI_BASE_URL="https://az.gptplus5.com/v1"
+export S_MEMRL_CHAT_MODEL="gpt-4o"
+python -m s_memrl.experiments.bigcodebench_mini.run --live-api --output results/bigcodebench_mini_live
+```
+
 The experiments write:
 
 - `metrics.csv`
