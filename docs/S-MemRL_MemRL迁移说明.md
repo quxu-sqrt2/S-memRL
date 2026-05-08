@@ -83,7 +83,10 @@ This is not yet the complete S-MemRL algorithm:
 - `q_private / q_social` are stored on new memories and can be used by retrieval
   when `rl_config.use_dual_q` is enabled.
 - LLM-MCA per-role social credit is logged and attached to samples/metadata,
-  but per-role social credit does not yet update previously retrieved memories.
+  and retrieved memories receive an EMA update on `q_private/q_social`.
+- Retrieval is still shared per task, so the current dual-Q update uses global
+  pass/fail for `q_private` and average role social credit for `q_social`.
+  Role-specific retrieval will make this attribution more precise.
 - Memory visibility is not yet role-scoped private/shared.
 
 ## Next Milestones
@@ -175,6 +178,12 @@ The sanity run completed the full bridge path:
 
 The first live social-credit sanity run with bounded critic payloads produced
 non-missing role scores and no critic warnings for `BigCodeBench/1`.
+
+A later live 1-task, 2-epoch sanity run with `retrieve_k=1` confirmed the closed
+loop: epoch 2 retrieved the epoch 1 memory and wrote `dual_q_updates` to
+`social_credit.jsonl`; the final snapshot showed `q_private_visits=1`,
+`q_social_visits=1`, and `q_axes_update_source=s_memrl_social_bcb_task` on the
+retrieved memory.
 
 WSL output behavior:
 

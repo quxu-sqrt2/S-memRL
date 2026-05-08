@@ -50,6 +50,15 @@ class _FakeSocialCritic:
         )
 
 
+class _FakeDualQMemory:
+    def __init__(self):
+        self.calls = []
+
+    def update_dual_q_values(self, **kwargs):  # noqa: ANN003
+        self.calls.append(kwargs)
+        return {"M1": {"q_private": 0.3, "q_social": 0.12}}
+
+
 def test_social_bcb_runner_returns_final_code_block_first(tmp_path: Path):
     runner = SocialBCBRunner(
         root=VENDORED_MEMRL,
@@ -83,11 +92,12 @@ def test_social_bcb_runner_returns_final_code_block_first(tmp_path: Path):
 
 
 def test_social_bcb_hook_logs_social_credit(tmp_path: Path):
+    memory = _FakeDualQMemory()
     runner = SocialBCBRunner(
         root=VENDORED_MEMRL,
         selection=BCBSelection(),
         llm=_FakeLLM(),
-        memory_service=None,
+        memory_service=memory,
         output_dir=str(tmp_path),
         model_name="fake",
         retrieve_k=0,
@@ -114,6 +124,12 @@ def test_social_bcb_hook_logs_social_credit(tmp_path: Path):
     assert extra["metadata"]["q_axes_version"] == "s_memrl.dual_q.v1"
     assert extra["metadata"]["q_private"] == 1.0
     assert extra["metadata"]["q_social"] == pytest.approx(0.4)
+    assert extra["sample"]["dual_q_updates"]["M1"]["q_social"] == pytest.approx(0.12)
+    assert len(memory.calls) == 1
+    assert memory.calls[0]["retrieved_ids"] == ["M1"]
+    assert memory.calls[0]["r_private"] == 1.0
+    assert memory.calls[0]["r_social"] == pytest.approx(0.4)
+    assert memory.calls[0]["source"] == "s_memrl_social_bcb_task"
     log = extra["logs"]["social_credit"]
     assert log["task_id"] == "BigCodeBench/1"
     assert [agent["agent_id"] for agent in log["agents"]] == [
@@ -121,6 +137,7 @@ def test_social_bcb_hook_logs_social_credit(tmp_path: Path):
         "coder",
         "reviewer",
     ]
+    assert log["dual_q_updates"]["M1"]["q_private"] == pytest.approx(0.3)
 
 
 def test_social_bcb_extra_run_config_records_critic_settings(tmp_path: Path):

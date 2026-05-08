@@ -889,6 +889,117 @@ class MemoryService:
                     logger.info(f"Failed to update Q-value for {mem_id}: {e}")
         return results
 
+    def update_dual_q_values(
+        self,
+        *,
+        retrieved_ids: List[str],
+        r_private: Optional[float],
+        r_social: Optional[float],
+        lr_private: Optional[float] = None,
+        lr_social: Optional[float] = None,
+        source: str = "s_memrl_social_credit",
+    ) -> Dict[str, Dict[str, float]]:
+        """EMA-update q_private/q_social for already retrieved memories."""
+        if not retrieved_ids:
+            return {}
+
+        lr_private_val = (
+            float(lr_private)
+            if lr_private is not None
+            else float(getattr(self.rl_config, "alpha", 0.3))
+        )
+        lr_social_val = (
+            float(lr_social)
+            if lr_social is not None
+            else float(getattr(self.rl_config, "alpha", 0.3))
+        )
+
+        results: Dict[str, Dict[str, float]] = {}
+        for memory_id in dict.fromkeys(str(mid) for mid in retrieved_ids if mid):
+            try:
+                updated = self._update_single_dual_q(
+                    memory_id=memory_id,
+                    r_private=r_private,
+                    r_social=r_social,
+                    lr_private=lr_private_val,
+                    lr_social=lr_social_val,
+                    source=source,
+                )
+                if updated:
+                    results[memory_id] = updated
+            except Exception:
+                logger.info("Failed to update dual-Q values for %s", memory_id, exc_info=True)
+        return results
+
+    def _update_single_dual_q(
+        self,
+        *,
+        memory_id: str,
+        r_private: Optional[float],
+        r_social: Optional[float],
+        lr_private: float,
+        lr_social: float,
+        source: str,
+    ) -> Dict[str, float]:
+        if not getattr(self, "mos", None):
+            return {}
+        mem_cube_id = getattr(self, "default_cube_id", None)
+        if mem_cube_id is None or mem_cube_id not in self.mos.mem_cubes:
+            return {}
+        text_mem = self.mos.mem_cubes[mem_cube_id].text_mem
+        if text_mem is None:
+            return {}
+
+        item = text_mem.get(memory_id)
+        old_meta = _meta_to_dict(getattr(item, "metadata", None))
+        new_meta = dict(old_meta)
+        new_meta.setdefault("q_axes_version", "s_memrl.dual_q.v1")
+        now = datetime.now().isoformat()
+
+        result: Dict[str, float] = {}
+        if r_private is not None:
+            old_private = _coerce_float(
+                old_meta.get("q_private", old_meta.get("q_value", 0.0)), 0.0
+            )
+            private_reward = _coerce_float(r_private, 0.0)
+            new_private = (1.0 - lr_private) * old_private + lr_private * private_reward
+            new_meta["q_private"] = float(new_private)
+            new_meta["q_private_visits"] = int(old_meta.get("q_private_visits", 0) or 0) + 1
+            new_meta["last_private_reward"] = float(private_reward)
+            result["q_private"] = float(new_private)
+
+        if r_social is not None:
+            old_social = _coerce_float(old_meta.get("q_social", 0.0), 0.0)
+            social_reward = _coerce_float(r_social, 0.0)
+            new_social = (1.0 - lr_social) * old_social + lr_social * social_reward
+            new_meta["q_social"] = float(new_social)
+            new_meta["q_social_visits"] = int(old_meta.get("q_social_visits", 0) or 0) + 1
+            new_meta["last_social_reward"] = float(social_reward)
+            result["q_social"] = float(new_social)
+
+        if not result:
+            return {}
+
+        new_meta["q_axes_updated_at"] = now
+        new_meta["q_axes_update_source"] = source
+        new_meta["last_used_at"] = now
+        text_mem.update(
+            memory_id,
+            {
+                "id": memory_id,
+                "memory": getattr(item, "memory", ""),
+                "metadata": new_meta,
+            },
+        )
+
+        cached = self._mem_cache.get(memory_id)
+        if cached is not None:
+            try:
+                setattr(cached, "metadata", TextualMemoryMetadata(**new_meta))
+            except Exception:
+                self._mem_cache.pop(memory_id, None)
+        return result
+
     def _add_to_mem_cache(self, mem_id: str, mem_obj: Any) -> None:
         """Add memory object to cache with FIFO eviction policy."""
         if mem_obj is None:

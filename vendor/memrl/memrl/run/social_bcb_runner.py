@@ -305,12 +305,28 @@ class SocialBCBRunner(BCBRunner):
             if social_rewards
             else 0.0
         )
+        private_reward = 1.0 if eval_res.get("status") == "PASS" else -1.0
+        dual_q_updates: Dict[str, Dict[str, float]] = {}
+        if selected_ids and hasattr(self.mem, "update_dual_q_values"):
+            try:
+                dual_q_updates = self.mem.update_dual_q_values(
+                    retrieved_ids=list(selected_ids),
+                    r_private=private_reward,
+                    r_social=avg_social,
+                    source="s_memrl_social_bcb_task",
+                )
+            except Exception:
+                logger.warning("S-MemRL dual-Q update failed for %s", task_id, exc_info=True)
+                record["warnings"].append("dual-Q update failed")
+        record["dual_q_updates"] = dual_q_updates
+
         return {
             "sample": {
                 "social_trace_schema": trace.get("schema"),
                 "social_credit_avg": avg_social,
                 "social_credit": social_rewards,
                 "social_critic_warnings": "|".join(record["warnings"]),
+                "dual_q_updates": dual_q_updates,
             },
             "metadata": {
                 "social_trace_schema": trace.get("schema"),
@@ -318,7 +334,7 @@ class SocialBCBRunner(BCBRunner):
                 "social_credit_by_agent": social_rewards,
                 "social_critic_warnings": record["warnings"],
                 "q_axes_version": "s_memrl.dual_q.v1",
-                "q_private": 1.0 if eval_res.get("status") == "PASS" else -1.0,
+                "q_private": private_reward,
                 "q_social": avg_social,
                 "q_social_by_agent": social_rewards,
                 "q_private_source": "bigcodebench_pass_fail",
