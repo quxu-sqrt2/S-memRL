@@ -307,6 +307,20 @@ class MemoryService:
         self.llm_provider = llm_provider
         self.embedding_provider = embedding_provider
 
+        import os
+
+        memos_base_path = kwargs.get("memos_base_path")
+        if memos_base_path:
+            try:
+                from pathlib import Path
+                import memos.settings as memos_settings
+
+                memos_settings.MEMOS_DIR = (
+                    Path(str(memos_base_path)).expanduser().resolve() / ".memos"
+                )
+            except Exception:
+                logger.warning("Failed to override MemOS base path", exc_info=True)
+
         # Similarity normalization constants (default from corpus stats; override via kwargs if needed)
         self.sim_norm_mean: float = float(kwargs.get("sim_norm_mean", 0.1856827586889267))
         self.sim_norm_std: float = float(kwargs.get("sim_norm_std", 0.09407906234264374)) or 1.0
@@ -325,9 +339,15 @@ class MemoryService:
             # Create user if doesn't exist
             self.mos.create_user(user_id=self.user_id)
 
-            import os
-
-            base_root = os.path.abspath("./results/mem_cubes")
+            base_root = os.path.abspath(
+                os.path.expanduser(
+                    str(
+                        kwargs.get("mem_cube_root")
+                        or os.environ.get("MEMRL_MEM_CUBE_ROOT")
+                        or "./results/mem_cubes"
+                    )
+                )
+            )
             os.makedirs(base_root, exist_ok=True)
             # timestamped cube dir for historical isolation
             ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")

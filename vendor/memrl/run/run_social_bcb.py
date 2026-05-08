@@ -67,6 +67,10 @@ def resolve_output_root(
     return Path(config_output_dir or "./results").expanduser().resolve()
 
 
+def resolve_runtime_root(run_dir: Path) -> Path:
+    return (run_dir / "runtime").resolve()
+
+
 def setup_logging(project_root: Path, name: str) -> None:
     log_dir = project_root / "logs" / name
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -162,6 +166,8 @@ def main() -> None:
     )
     run_dir = out_dir / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
+    runtime_root = resolve_runtime_root(run_dir)
+    runtime_root.mkdir(parents=True, exist_ok=True)
 
     token_log_dir = str((project_root / "logs" / "social_bcb").resolve())
     llm = OpenAILLM(
@@ -248,6 +254,8 @@ def main() -> None:
         db_max_concurrency=4,
         sim_norm_mean=getattr(cfg.memory, "sim_norm_mean", 0.1856827586889267),
         sim_norm_std=getattr(cfg.memory, "sim_norm_std", 0.09407906234264374),
+        mem_cube_root=str(runtime_root / "mem_cubes"),
+        memos_base_path=str(runtime_root / "memos_home"),
     )
 
     sel = BCBSelection(

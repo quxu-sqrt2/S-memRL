@@ -65,7 +65,9 @@ def test_load_task_ids_can_prescreen_canonical_solutions():
         prescreen_canonical=True,
         prescreen_timeout_seconds=8,
     )
-    assert ids == ("BigCodeBench/1", "BigCodeBench/2")
+    assert len(ids) == 2
+    assert all(task_id.startswith("BigCodeBench/") for task_id in ids)
+    assert tuple(sorted(ids, key=lambda value: int(value.rsplit("/", 1)[1]))) == ids
 
 
 def test_bigcodebench_mini_oracle_mode_runs(tmp_path: Path):

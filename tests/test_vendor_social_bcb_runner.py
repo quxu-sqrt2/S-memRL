@@ -12,7 +12,7 @@ from memrl.bigcodebench_eval.bcb_adapter import extract_code_from_response
 from memrl.configs.config import MempConfig
 from memrl.run.bcb_runner import BCBSelection
 from memrl.run.social_bcb_runner import SocialBCBRunner
-from run.run_social_bcb import resolve_output_root
+from run.run_social_bcb import resolve_output_root, resolve_runtime_root
 
 
 class _FakeLLM:
@@ -100,3 +100,9 @@ def test_social_bcb_env_output_dir_wins_over_default(monkeypatch):
     )
 
     assert out_root == Path("/home/ykz/from-env")
+
+
+def test_social_bcb_runtime_root_lives_under_run_dir():
+    run_dir = Path("/home/ykz/smemrl-results/bigcodebench_eval/run")
+
+    assert resolve_runtime_root(run_dir) == run_dir / "runtime"

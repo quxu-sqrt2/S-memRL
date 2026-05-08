@@ -142,13 +142,19 @@ The sanity run completed the full bridge path:
 - MemRL memory write through `MemoryService.add_memories`.
 - Embedding write and local Qdrant-backed memory cube creation.
 - Snapshot/local cache save.
+- Verified WSL-native runtime paths after the launcher fix:
+  - MemOS user DB: `<run_dir>/runtime/memos_home/.memos/memos_users.db`
+  - Active MemRL cube: `<run_dir>/runtime/mem_cubes/...`
+  - Checkpoint snapshots: `<run_dir>/epoch*/snapshot/...` and
+    `<run_dir>/snapshot/final/...`
 
 WSL output behavior:
 
 - If `run_social_bcb.py` is launched from a Windows-mounted repo path such as
   `/mnt/d/...` and no explicit `--output_dir` is passed, the launcher now writes
   results under `/home/<user>/smemrl-results`.
-- This avoids local Qdrant snapshot warnings caused by copying `.lock` and
-  SQLite files on drvfs.
+- The launcher also places the active MemOS user database, active MemRL cube, and
+  active Qdrant local directory under the current run's `runtime/` directory.
+  This keeps both live memory state and snapshots off drvfs.
 - Override with `S_MEMRL_OUTPUT_DIR=/some/native/path` for a shared default, or
   pass `--output_dir` when a specific location is intended.
