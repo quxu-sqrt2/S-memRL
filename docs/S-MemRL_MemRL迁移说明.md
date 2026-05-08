@@ -68,13 +68,17 @@ This is a first bridge from MemRL to S-MemRL:
 - Memory write/update/evaluate mechanics remain upstream-compatible.
 - The social runner can run the existing S-MemRL LLM-MCA critic after each task
   and write per-role social credit to `social_credit.jsonl`.
+- New memories now carry `q_axes_version`, `q_private`, and `q_social`
+  metadata. `q_value` is still preserved as the original MemRL compatibility
+  field.
 - The original MemRL `BCBRunner` remains available for baseline runs.
 
 This is not yet the complete S-MemRL algorithm:
 
 - Retrieval is still one shared retrieval context per task, not role-specific.
 - Q update still uses the original pass/fail reward path.
-- There is no `q_private / q_social` split yet.
+- `q_private / q_social` are stored on new memories, but retrieval does not yet
+  rank by the dual-Q score.
 - LLM-MCA per-role social credit is logged and attached to samples/metadata,
   but it does not yet drive MemRL Q updates.
 - Memory visibility is not yet role-scoped private/shared.

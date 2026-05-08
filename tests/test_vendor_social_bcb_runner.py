@@ -110,6 +110,9 @@ def test_social_bcb_hook_logs_social_credit(tmp_path: Path):
 
     assert extra["sample"]["social_credit_avg"] == pytest.approx(0.4)
     assert extra["metadata"]["social_credit_by_agent"]["reviewer"] == 0.6
+    assert extra["metadata"]["q_axes_version"] == "s_memrl.dual_q.v1"
+    assert extra["metadata"]["q_private"] == 1.0
+    assert extra["metadata"]["q_social"] == pytest.approx(0.4)
     log = extra["logs"]["social_credit"]
     assert log["task_id"] == "BigCodeBench/1"
     assert [agent["agent_id"] for agent in log["agents"]] == [

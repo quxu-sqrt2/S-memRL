@@ -317,6 +317,12 @@ class SocialBCBRunner(BCBRunner):
                 "social_credit_avg": avg_social,
                 "social_credit_by_agent": social_rewards,
                 "social_critic_warnings": record["warnings"],
+                "q_axes_version": "s_memrl.dual_q.v1",
+                "q_private": 1.0 if eval_res.get("status") == "PASS" else -1.0,
+                "q_social": avg_social,
+                "q_social_by_agent": social_rewards,
+                "q_private_source": "bigcodebench_pass_fail",
+                "q_social_source": "llm_mca_trace_critic",
             },
             "logs": {"social_credit": record},
         }

@@ -1618,6 +1618,23 @@ class MemoryService:
                 meta.setdefault("q_updated_at", datetime.now().isoformat())
                 meta.setdefault("last_used_at", datetime.now().isoformat())
                 meta.setdefault("reward_ma", 0.0)
+                meta.setdefault("q_axes_version", "s_memrl.dual_q.v1")
+                try:
+                    private_default = (
+                        float(getattr(rl_cfg, "success_reward", 1.0))
+                        if bool(succ)
+                        else float(getattr(rl_cfg, "failure_reward", -1.0))
+                    )
+                except Exception:
+                    private_default = 1.0 if bool(succ) else -1.0
+                meta.setdefault("q_private", private_default)
+                try:
+                    social_default = float(meta.get("social_credit_avg", 0.0) or 0.0)
+                except Exception:
+                    social_default = 0.0
+                meta.setdefault("q_social", social_default)
+                meta.setdefault("q_private_visits", 0)
+                meta.setdefault("q_social_visits", 0)
 
                 # append to parallel lists
                 td_list.append(td[:4096])  # Truncate to avoid excessive length)
