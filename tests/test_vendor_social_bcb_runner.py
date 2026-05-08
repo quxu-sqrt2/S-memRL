@@ -21,6 +21,7 @@ from memrl.run.social_bcb_runner import (
     SocialBCBRunner,
     extract_social_trace_payload,
 )
+from memrl.service.memory_service import _dual_q_utility
 from run.run_social_bcb import resolve_output_root, resolve_runtime_root
 
 
@@ -156,6 +157,34 @@ def test_vendored_memrl_config_expands_environment(monkeypatch):
     assert cfg.llm.base_url == "https://example.test/v1"
     assert cfg.llm.model == "gpt-test"
     assert cfg.embedding.api_key == "test-key"
+    assert cfg.rl_config.use_dual_q is True
+    assert cfg.rl_config.social_lambda == pytest.approx(0.5)
+
+
+def test_dual_q_utility_uses_social_lambda():
+    class Cfg:
+        use_dual_q = True
+        social_lambda = 0.75
+
+    utility = _dual_q_utility(
+        {"q_private": 0.2, "q_social": 1.0},
+        q_value=-0.5,
+        rl_config=Cfg(),
+    )
+
+    assert utility == pytest.approx(0.8)
+
+
+def test_dual_q_utility_preserves_q_value_when_disabled():
+    class Cfg:
+        use_dual_q = False
+        social_lambda = 1.0
+
+    assert _dual_q_utility(
+        {"q_private": 0.2, "q_social": 1.0},
+        q_value=-0.5,
+        rl_config=Cfg(),
+    ) == pytest.approx(-0.5)
 
 
 def test_social_bcb_default_output_uses_native_wsl_home(monkeypatch):

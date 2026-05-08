@@ -40,6 +40,8 @@ class RLConfig:
     reward_merge_gain: float = 0.1 # gain for attributing success to close memories
     weight_sim: float = 0.5        # weight for similarity in combined score
     weight_q: float = 0.5          # weight for Q-value in combined score
+    use_dual_q: bool = False       # use q_private/q_social utility instead of q_value
+    social_lambda: float = 0.5     # q utility blend: private*(1-lambda)+social*lambda
 
 
 # ----------------- Utilities -----------------

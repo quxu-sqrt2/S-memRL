@@ -89,3 +89,5 @@ rl_config:
   q_min_threshold: -0.8
   weight_sim: 0.5
   weight_q: 0.5
+  use_dual_q: true
+  social_lambda: 0.5

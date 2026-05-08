@@ -71,16 +71,19 @@ This is a first bridge from MemRL to S-MemRL:
 - New memories now carry `q_axes_version`, `q_private`, and `q_social`
   metadata. `q_value` is still preserved as the original MemRL compatibility
   field.
+- The social BCB config enables dual-Q retrieval utility:
+  `utility = (1 - social_lambda) * q_private + social_lambda * q_social`.
+  Non-social MemRL configs keep `use_dual_q: false` by default.
 - The original MemRL `BCBRunner` remains available for baseline runs.
 
 This is not yet the complete S-MemRL algorithm:
 
 - Retrieval is still one shared retrieval context per task, not role-specific.
 - Q update still uses the original pass/fail reward path.
-- `q_private / q_social` are stored on new memories, but retrieval does not yet
-  rank by the dual-Q score.
+- `q_private / q_social` are stored on new memories and can be used by retrieval
+  when `rl_config.use_dual_q` is enabled.
 - LLM-MCA per-role social credit is logged and attached to samples/metadata,
-  but it does not yet drive MemRL Q updates.
+  but per-role social credit does not yet update previously retrieved memories.
 - Memory visibility is not yet role-scoped private/shared.
 
 ## Next Milestones

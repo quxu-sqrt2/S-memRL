@@ -236,6 +236,8 @@ class RLConfig(BaseModel):
     q_min_threshold: float = Field(default=-0.8, description="Threshold for q min")
     weight_sim: float = Field(default=0.5, description="Weight for similarity in combined score")
     weight_q: float = Field(default=0.5, description="Weight for Q-value in combined score")
+    use_dual_q: bool = Field(default=False, description="Use q_private/q_social utility for retrieval ranking")
+    social_lambda: float = Field(default=0.5, description="Blend weight for q_social in dual-Q utility")
 
 class MempConfig(BaseModel):
     """Main configuration class for the Memp system."""

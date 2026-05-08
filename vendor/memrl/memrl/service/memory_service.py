@@ -254,6 +254,28 @@ def _coerce_success(value: Any) -> Optional[bool]:
     return None
 
 
+def _coerce_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except Exception:
+        return float(default)
+
+
+def _clamp01(value: Any, default: float = 0.5) -> float:
+    return max(0.0, min(1.0, _coerce_float(value, default)))
+
+
+def _dual_q_utility(md: Dict[str, Any], *, q_value: float, rl_config: Any) -> float:
+    """Return the retrieval utility for either MemRL q_value or S-MemRL dual-Q."""
+    if not bool(getattr(rl_config, "use_dual_q", False)):
+        return float(q_value)
+
+    q_private = _coerce_float(md.get("q_private", q_value), float(q_value))
+    q_social = _coerce_float(md.get("q_social", 0.0), 0.0)
+    social_lambda = _clamp01(getattr(rl_config, "social_lambda", 0.5), 0.5)
+    return ((1.0 - social_lambda) * q_private) + (social_lambda * q_social)
+
+
 class MemoryService:
     """
     Core memory service implementing the Memp procedural memory algorithms.
@@ -1395,24 +1417,26 @@ class MemoryService:
                 # NOTE: task_id can legally be 0, so avoid truthiness-based fallbacks.
                 task_id = extract_task_id(md)
 
-                if mem_id and mem_id in self._q_cache:
+                use_dual_q = bool(getattr(self.rl_config, "use_dual_q", False))
+                if mem_id and mem_id in self._q_cache and not use_dual_q:
                     q = self._q_cache[mem_id]
                 else:
                     # Fall back to metadata
                     has_meta_q = isinstance(md, dict) and ("q_value" in md)
-                    q = md.get("q_value", self.rl_config.q_init_pos)
+                    q_value = md.get("q_value", self.rl_config.q_init_pos)
                     logger.info(
-                        f"[Q-Cache Miss] Using metadata Q-value for {mem_id}: {q}"
+                        f"[Q-Cache Miss] Using metadata Q-value for {mem_id}: {q_value}"
                     )
                     try:
-                        q = float(q)
+                        q_value = float(q_value)
                     except Exception:
-                        q = self.rl_config.q_init_pos
+                        q_value = self.rl_config.q_init_pos
+                    q = _dual_q_utility(md, q_value=q_value, rl_config=self.rl_config)
 
                     # Populate Q-cache from metadata when available
-                    if mem_id and has_meta_q:
+                    if mem_id and has_meta_q and not use_dual_q:
                         try:
-                            self._q_cache[mem_id] = q
+                            self._q_cache[mem_id] = q_value
                             # Simple cap eviction to avoid unbounded growth
                             if len(self._q_cache) > self._q_cache_max_size:
                                 num_to_remove = max(1, self._q_cache_max_size // 10)
@@ -1437,6 +1461,9 @@ class MemoryService:
 
                 c_local = dict(c)
                 c_local["q_estimate"] = q
+                c_local["q_private"] = _coerce_float(md.get("q_private", q), q)
+                c_local["q_social"] = _coerce_float(md.get("q_social", 0.0), 0.0)
+                c_local["q_utility_mode"] = "dual_q" if use_dual_q else "q_value"
                 c_local["task_id"] = (str(task_id) if task_id is not None else None)
                 q_values.append(q)
                 enriched.append(c_local)
