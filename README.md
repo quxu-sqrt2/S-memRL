@@ -11,6 +11,18 @@ See the engineering guide at `docs/S-MemRL_工程实施指南.md` for the implem
 
 ## Local Setup
 
+Recommended WSL setup keeps the repository on the Windows drive while storing the virtual environment in the WSL home directory:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+cd /mnt/d/mywork/lwwgroup/S-MemRL
+export UV_PROJECT_ENVIRONMENT=/home/ykz/.venvs/s-memrl
+uv sync --extra dev
+uv run pytest
+```
+
+Classic `venv` setup also works:
+
 ```bash
 python -m venv .venv
 source .venv/bin/activate
@@ -24,7 +36,7 @@ For LLM-backed experiments, configure an OpenAI-compatible endpoint through envi
 ```bash
 export OPENAI_API_KEY="..."
 export OPENAI_BASE_URL="https://az.gptplus5.com/v1"
-export S_MEMRL_CHAT_MODEL="gpt-4o"
+export S_MEMRL_CHAT_MODEL="gpt-5"
 ```
 
 Secrets must not be written into repository files.
@@ -54,7 +66,7 @@ Run the same toy loop with the configured live OpenAI-compatible API:
 ```bash
 export OPENAI_API_KEY="..."
 export OPENAI_BASE_URL="https://az.gptplus5.com/v1"
-export S_MEMRL_CHAT_MODEL="gpt-4o"
+export S_MEMRL_CHAT_MODEL="gpt-5"
 python -m s_memrl.experiments.toy_collab.run --live-api --output results/toy_collab_live
 ```
 
@@ -77,7 +89,7 @@ Run the same BigCodeBench mini benchmark with the configured live API:
 ```bash
 export OPENAI_API_KEY="..."
 export OPENAI_BASE_URL="https://az.gptplus5.com/v1"
-export S_MEMRL_CHAT_MODEL="gpt-4o"
+export S_MEMRL_CHAT_MODEL="gpt-5"
 export S_MEMRL_CHAT_MAX_RETRIES="10"
 export S_MEMRL_CHAT_RETRY_BACKOFF_SECONDS="1"
 python -m s_memrl.experiments.bigcodebench_mini.run \
