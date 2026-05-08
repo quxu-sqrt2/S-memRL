@@ -74,6 +74,9 @@ This is a first bridge from MemRL to S-MemRL:
 - The social BCB config enables dual-Q retrieval utility:
   `utility = (1 - social_lambda) * q_private + social_lambda * q_social`.
   Non-social MemRL configs keep `use_dual_q: false` by default.
+- The social runner now performs role-specific retrieval for Planner, Coder,
+  and Reviewer by default. Each role gets its own memory context and the trace
+  records each role's selected memory ids.
 - The original MemRL `BCBRunner` remains available for baseline runs.
 
 This is not yet the complete S-MemRL algorithm:
@@ -84,9 +87,10 @@ This is not yet the complete S-MemRL algorithm:
   when `rl_config.use_dual_q` is enabled.
 - LLM-MCA per-role social credit is logged and attached to samples/metadata,
   and retrieved memories receive an EMA update on `q_private/q_social`.
-- Retrieval is still shared per task, so the current dual-Q update uses global
-  pass/fail for `q_private` and average role social credit for `q_social`.
-  Role-specific retrieval will make this attribution more precise.
+- Retrieved-memory dual-Q updates use role retrieval when available: if a memory
+  is retrieved by one or more roles, its `q_social` reward is the average social
+  credit of those roles. If role retrieval is disabled, the runner falls back to
+  task-level average social credit.
 - Memory visibility is not yet role-scoped private/shared.
 
 ## Next Milestones
@@ -184,6 +188,18 @@ loop: epoch 2 retrieved the epoch 1 memory and wrote `dual_q_updates` to
 `social_credit.jsonl`; the final snapshot showed `q_private_visits=1`,
 `q_social_visits=1`, and `q_axes_update_source=s_memrl_social_bcb_task` on the
 retrieved memory.
+
+To compare against the original shared retrieval path while keeping the social
+rollout, pass `--disable_role_retrieval`.
+
+A live role-retrieval sanity run with 1 task, 2 epochs, and `retrieve_k=1`
+confirmed the new path:
+
+- epoch 2 logged `retrieval_trace.mode = role_retrieve_query`.
+- Planner, Coder, and Reviewer each recorded selected memory ids in
+  `social_credit.jsonl`.
+- The retrieved memory was updated with
+  `q_axes_update_source=s_memrl_social_bcb_role_task`.
 
 WSL output behavior:
 

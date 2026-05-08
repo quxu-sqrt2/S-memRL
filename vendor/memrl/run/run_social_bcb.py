@@ -143,6 +143,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--critic_model", type=str, default=None)
     p.add_argument("--critic_max_tokens", type=int, default=4096)
     p.add_argument("--critic_max_retries", type=int, default=1)
+    p.add_argument(
+        "--disable_role_retrieval",
+        action="store_true",
+        help="Use the original shared BCB retrieval context instead of per-role retrieval.",
+    )
     return p.parse_args()
 
 
@@ -305,6 +310,7 @@ def main() -> None:
         critic_temperature=0.0,
         critic_max_tokens=int(args.critic_max_tokens),
         critic_max_retries=int(args.critic_max_retries),
+        enable_role_retrieval=not bool(args.disable_role_retrieval),
     )
 
     logger.info("S-MemRL BCB run_dir: %s", run_dir)

@@ -37,6 +37,15 @@ class _FakeLLM:
         raise AssertionError("unexpected role prompt")
 
 
+class _CapturingFakeLLM(_FakeLLM):
+    def __init__(self):
+        self.system_messages = []
+
+    def generate(self, messages, **kwargs):  # noqa: ANN001, ANN003
+        self.system_messages.append(messages[0]["content"])
+        return super().generate(messages, **kwargs)
+
+
 class _FakeSocialCritic:
     def evaluate(self, payload, expected_agent_ids):  # noqa: ANN001
         assert payload["trajectory"]["schema"] == "s_memrl.social_bcb_trace.v1"
@@ -56,7 +65,39 @@ class _FakeDualQMemory:
 
     def update_dual_q_values(self, **kwargs):  # noqa: ANN003
         self.calls.append(kwargs)
-        return {"M1": {"q_private": 0.3, "q_social": 0.12}}
+        return {
+            memory_id: {"q_private": 0.3, "q_social": kwargs["r_social"]}
+            for memory_id in kwargs["retrieved_ids"]
+        }
+
+
+class _FakeRoleRetrievalMemory:
+    def retrieve_query(self, query, k, threshold):  # noqa: ANN001
+        if "Role: Planner" in query:
+            mem_id = "P1"
+            content = "planner should preserve signature and edge cases"
+        elif "Role: Coder" in query:
+            mem_id = "C1"
+            content = "coder should use collections.Counter"
+        elif "Role: Reviewer" in query:
+            mem_id = "R1"
+            content = "reviewer should check ValueError behavior"
+        else:
+            mem_id = "S1"
+            content = "shared memory"
+        return (
+            {
+                "selected": [
+                    {
+                        "memory_id": mem_id,
+                        "content": content,
+                        "metadata": {"outcome": "success"},
+                    }
+                ],
+                "simmax": 0.9,
+            },
+            [(query, 0.9)],
+        )
 
 
 def test_social_bcb_runner_returns_final_code_block_first(tmp_path: Path):
@@ -89,6 +130,37 @@ def test_social_bcb_runner_returns_final_code_block_first(tmp_path: Path):
         "reviewer",
     ]
     assert trace["agents"][1]["phase"] == "implementation"
+
+
+def test_social_bcb_uses_role_specific_retrieval_contexts(tmp_path: Path):
+    llm = _CapturingFakeLLM()
+    runner = SocialBCBRunner(
+        root=VENDORED_MEMRL,
+        selection=BCBSelection(),
+        llm=llm,
+        memory_service=_FakeRoleRetrievalMemory(),
+        output_dir=str(tmp_path),
+        model_name="fake",
+        retrieve_k=1,
+        bcb_repo=str(VENDORED_MEMRL / "3rdparty" / "bigcodebench-main"),
+        enable_social_critic=False,
+    )
+
+    retrieval = runner._retrieve_memory_for_generation("Write task_func.")
+    raw = runner._generate_raw(
+        "Write task_func.",
+        memory_context=retrieval["memory_context"],
+    )
+    trace = extract_social_trace_payload(raw)
+
+    assert retrieval["selected_ids"] == ["P1", "C1", "R1"]
+    assert retrieval["retrieval_trace"]["mode"] == "role_retrieve_query"
+    assert trace["role_retrieval"]["planner"]["selected_ids"] == ["P1"]
+    assert trace["agents"][1]["retrieval"]["selected_ids"] == ["C1"]
+    assert "Role-specific memory for Planner" in llm.system_messages[0]
+    assert "Role-specific memory for Coder" not in llm.system_messages[0]
+    assert "Role-specific memory for Coder" in llm.system_messages[1]
+    assert "Role-specific memory for Reviewer" in llm.system_messages[2]
 
 
 def test_social_bcb_hook_logs_social_credit(tmp_path: Path):
@@ -124,7 +196,7 @@ def test_social_bcb_hook_logs_social_credit(tmp_path: Path):
     assert extra["metadata"]["q_axes_version"] == "s_memrl.dual_q.v1"
     assert extra["metadata"]["q_private"] == 1.0
     assert extra["metadata"]["q_social"] == pytest.approx(0.4)
-    assert extra["sample"]["dual_q_updates"]["M1"]["q_social"] == pytest.approx(0.12)
+    assert extra["sample"]["dual_q_updates"]["M1"]["q_social"] == pytest.approx(0.4)
     assert len(memory.calls) == 1
     assert memory.calls[0]["retrieved_ids"] == ["M1"]
     assert memory.calls[0]["r_private"] == 1.0
@@ -138,6 +210,47 @@ def test_social_bcb_hook_logs_social_credit(tmp_path: Path):
         "reviewer",
     ]
     assert log["dual_q_updates"]["M1"]["q_private"] == pytest.approx(0.3)
+
+
+def test_social_bcb_hook_uses_role_retrieval_for_dual_q_updates(tmp_path: Path):
+    memory = _FakeDualQMemory()
+    runner = SocialBCBRunner(
+        root=VENDORED_MEMRL,
+        selection=BCBSelection(),
+        llm=_FakeLLM(),
+        memory_service=memory,
+        output_dir=str(tmp_path),
+        model_name="fake",
+        retrieve_k=0,
+        bcb_repo=str(VENDORED_MEMRL / "3rdparty" / "bigcodebench-main"),
+        social_critic=_FakeSocialCritic(),
+    )
+    runner._active_role_retrievals = {
+        "planner": {"selected_ids": ["M1"]},
+        "coder": {"selected_ids": ["M1"]},
+        "reviewer": {"selected_ids": ["M2"]},
+    }
+    raw = runner._generate_raw("Write task_func.", memory_context="")
+
+    extra = runner._after_task_evaluated(
+        task={"task_id": "BigCodeBench/1", "entry_point": "task_func"},
+        prompt="Write task_func.",
+        raw_response=raw,
+        code=extract_code_from_response(raw),
+        eval_res={"status": "PASS"},
+        selected_ids=["M1", "M2"],
+        retrieved_topk_queries=None,
+        retrieval_trace={"retrieved_count": 2},
+        epoch=1,
+        phase="train",
+    )
+
+    assert memory.calls[0]["retrieved_ids"] == ["M1"]
+    assert memory.calls[0]["r_social"] == pytest.approx(0.3)
+    assert memory.calls[0]["source"] == "s_memrl_social_bcb_role_task"
+    assert memory.calls[1]["retrieved_ids"] == ["M2"]
+    assert memory.calls[1]["r_social"] == pytest.approx(0.6)
+    assert extra["sample"]["dual_q_updates"]["M2"]["q_social"] == pytest.approx(0.6)
 
 
 def test_social_bcb_extra_run_config_records_critic_settings(tmp_path: Path):
@@ -161,6 +274,7 @@ def test_social_bcb_extra_run_config_records_critic_settings(tmp_path: Path):
     assert cfg["enable_social_critic"] is False
     assert cfg["critic_model"] == "critic-fake"
     assert cfg["critic_max_tokens"] == 4321
+    assert cfg["enable_role_retrieval"] is True
 
 
 def test_vendored_memrl_config_expands_environment(monkeypatch):

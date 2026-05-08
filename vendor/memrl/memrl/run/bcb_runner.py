@@ -351,6 +351,54 @@ class BCBRunner:
     def _generate_code(self, prompt: str, *, memory_context: str = "") -> str:
         return extract_code_from_response(self._generate_raw(prompt, memory_context=memory_context))
 
+    def _retrieve_memory_for_generation(self, prompt: str) -> Dict[str, Any]:
+        """Retrieve memory context for a task before generation."""
+        selected_ids: List[str] = []
+        retrieved_topk_queries: Optional[List[Tuple[str, float]]] = None
+        mem_context = ""
+        retrieval_trace: Dict[str, Any] = {}
+
+        if self.mem is not None and self.retrieve_k > 0:
+            try:
+                thr = self._get_retrieve_threshold()
+                ret = self.mem.retrieve_query(prompt, k=self.retrieve_k, threshold=thr)
+                if isinstance(ret, tuple):
+                    ret_result, retrieved_topk_queries = ret
+                else:
+                    ret_result, retrieved_topk_queries = ret, None
+
+                selected_mems = (ret_result or {}).get("selected", []) if ret_result else []
+                if not isinstance(selected_mems, list):
+                    selected_mems = []
+
+                selected_ids = [
+                    str(m.get("memory_id") or m.get("id"))
+                    for m in selected_mems
+                    if isinstance(m, dict) and (m.get("memory_id") or m.get("id"))
+                ]
+                mem_context = self._format_memory_context(selected_mems)
+                try:
+                    retrieval_trace = {
+                        "mode": "retrieve_query",
+                        "retrieved_count": len(selected_ids),
+                        "simmax": float((ret_result or {}).get("simmax", 0.0) or 0.0),
+                    }
+                except Exception:
+                    retrieval_trace = {
+                        "mode": "retrieve_query",
+                        "retrieved_count": len(selected_ids),
+                        "simmax": 0.0,
+                    }
+            except Exception:
+                logger.debug("BCB retrieval failed", exc_info=True)
+
+        return {
+            "selected_ids": selected_ids,
+            "retrieved_topk_queries": retrieved_topk_queries,
+            "memory_context": mem_context,
+            "retrieval_trace": retrieval_trace,
+        }
+
     def _after_task_evaluated(
         self,
         *,
@@ -513,44 +561,11 @@ class BCBRunner:
         for idx, task_id in enumerate(task_ids, start=1):
             task = self._problems[task_id]
             prompt = get_prompt(task, split=self.sel.split)
-            selected_ids: List[str] = []
-            retrieved_topk_queries: Optional[List[Tuple[str, float]]] = None
-            mem_context = ""
-            retrieval_trace: Dict[str, Any] = {}
-
-            if self.mem is not None and self.retrieve_k > 0:
-                try:
-                    thr = self._get_retrieve_threshold()
-                    ret = self.mem.retrieve_query(prompt, k=self.retrieve_k, threshold=thr)
-                    if isinstance(ret, tuple):
-                        ret_result, retrieved_topk_queries = ret
-                    else:
-                        ret_result, retrieved_topk_queries = ret, None
-
-                    selected_mems = (ret_result or {}).get("selected", []) if ret_result else []
-                    if not isinstance(selected_mems, list):
-                        selected_mems = []
-
-                    selected_ids = [
-                        str(m.get("memory_id") or m.get("id"))
-                        for m in selected_mems
-                        if isinstance(m, dict) and (m.get("memory_id") or m.get("id"))
-                    ]
-                    mem_context = self._format_memory_context(selected_mems)
-                    try:
-                        retrieval_trace = {
-                            "mode": "retrieve_query",
-                            "retrieved_count": len(selected_ids),
-                            "simmax": float((ret_result or {}).get("simmax", 0.0) or 0.0),
-                        }
-                    except Exception:
-                        retrieval_trace = {
-                            "mode": "retrieve_query",
-                            "retrieved_count": len(selected_ids),
-                            "simmax": 0.0,
-                        }
-                except Exception:
-                    logger.debug("BCB retrieval failed for %s", task_id, exc_info=True)
+            retrieval = self._retrieve_memory_for_generation(prompt)
+            selected_ids = list(retrieval.get("selected_ids", []) or [])
+            retrieved_topk_queries = retrieval.get("retrieved_topk_queries")
+            mem_context = str(retrieval.get("memory_context", "") or "")
+            retrieval_trace = retrieval.get("retrieval_trace", {}) or {}
 
             # Update TensorBoard aggregations (best-effort; reset in progress block).
             if self.retrieve_k > 0:

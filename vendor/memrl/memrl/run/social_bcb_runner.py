@@ -25,6 +25,21 @@ SOCIAL_TRACE_SCHEMA = "s_memrl.social_bcb_trace.v1"
 SOCIAL_TRACE_JSON_MARKER = "[S-MEMRL TRACE JSON]"
 SOCIAL_TRACE_TEXT_MARKER = "[S-MEMRL TRACE TEXT]"
 
+ROLE_RETRIEVAL_SPECS = {
+    "planner": {
+        "role": "Planner",
+        "focus": "planning constraints, edge cases, task decomposition, and implementation risks",
+    },
+    "coder": {
+        "role": "Coder",
+        "focus": "implementation patterns, imports, APIs, data structures, and code pitfalls",
+    },
+    "reviewer": {
+        "role": "Reviewer",
+        "focus": "verification, hidden tests, exception behavior, and correction patterns",
+    },
+}
+
 
 SOCIAL_SYSTEM_PROMPT = (
     DEFAULT_SYSTEM_PROMPT
@@ -84,6 +99,7 @@ class SocialBCBRunner(BCBRunner):
         critic_temperature: float = 0.0,
         critic_max_tokens: int = 4096,
         critic_max_retries: int = 1,
+        enable_role_retrieval: bool = True,
         **kwargs,
     ):
         self.enable_social_critic = bool(enable_social_critic)
@@ -92,26 +108,121 @@ class SocialBCBRunner(BCBRunner):
         self.critic_temperature = float(critic_temperature)
         self.critic_max_tokens = int(critic_max_tokens)
         self.critic_max_retries = int(critic_max_retries)
+        self.enable_role_retrieval = bool(enable_role_retrieval)
+        self._active_role_memory_contexts: Dict[str, str] = {}
+        self._active_role_retrievals: Dict[str, Dict[str, Any]] = {}
         kwargs.setdefault("system_prompt", SOCIAL_SYSTEM_PROMPT)
         super().__init__(**kwargs)
         if self.enable_social_critic and self.social_critic is None:
             self.social_critic = self._build_default_social_critic()
 
+    def _retrieve_memory_for_generation(self, prompt: str) -> Dict[str, Any]:
+        self._active_role_memory_contexts = {}
+        self._active_role_retrievals = {}
+        if not self.enable_role_retrieval:
+            return super()._retrieve_memory_for_generation(prompt)
+        if self.mem is None or self.retrieve_k <= 0:
+            return {
+                "selected_ids": [],
+                "retrieved_topk_queries": None,
+                "memory_context": "",
+                "retrieval_trace": {"mode": "role_retrieve_query", "roles": []},
+            }
+
+        selected_union: List[str] = []
+        selected_seen: set[str] = set()
+        combined_topk: Dict[str, float] = {}
+        role_traces: List[Dict[str, Any]] = []
+        combined_context_parts: List[str] = []
+        simmax = 0.0
+        threshold = self._get_retrieve_threshold()
+
+        for agent_id, spec in ROLE_RETRIEVAL_SPECS.items():
+            role = spec["role"]
+            role_query = self._role_retrieval_query(prompt, role=role, focus=spec["focus"])
+            selected_mems: List[Dict[str, Any]] = []
+            role_topk = None
+            role_simmax = 0.0
+            try:
+                ret = self.mem.retrieve_query(role_query, k=self.retrieve_k, threshold=threshold)
+                if isinstance(ret, tuple):
+                    ret_result, role_topk = ret
+                else:
+                    ret_result, role_topk = ret, None
+                selected_mems = (ret_result or {}).get("selected", []) if ret_result else []
+                if not isinstance(selected_mems, list):
+                    selected_mems = []
+                role_simmax = float((ret_result or {}).get("simmax", 0.0) or 0.0)
+            except Exception:
+                logger.debug("S-MemRL role retrieval failed for %s", role, exc_info=True)
+
+            role_ids = [
+                str(m.get("memory_id") or m.get("id"))
+                for m in selected_mems
+                if isinstance(m, dict) and (m.get("memory_id") or m.get("id"))
+            ]
+            for mem_id in role_ids:
+                if mem_id not in selected_seen:
+                    selected_seen.add(mem_id)
+                    selected_union.append(mem_id)
+
+            if role_topk:
+                for query, score in role_topk:
+                    try:
+                        score_value = float(score)
+                    except Exception:
+                        score_value = 0.0
+                    combined_topk[str(query)] = max(combined_topk.get(str(query), -1.0), score_value)
+
+            role_context = self._format_memory_context(selected_mems)
+            if role_context:
+                role_context = f"# Role-specific memory for {role}\n\n{role_context}"
+                self._active_role_memory_contexts[agent_id] = role_context
+                combined_context_parts.append(role_context)
+
+            role_record = {
+                "agent_id": agent_id,
+                "role": role,
+                "query_focus": spec["focus"],
+                "selected_ids": role_ids,
+                "retrieved_count": len(role_ids),
+                "simmax": role_simmax,
+            }
+            self._active_role_retrievals[agent_id] = role_record
+            role_traces.append(role_record)
+            simmax = max(simmax, role_simmax)
+
+        return {
+            "selected_ids": selected_union,
+            "retrieved_topk_queries": sorted(
+                combined_topk.items(), key=lambda item: item[1], reverse=True
+            )
+            if combined_topk
+            else None,
+            "memory_context": "\n\n".join(combined_context_parts),
+            "retrieval_trace": {
+                "mode": "role_retrieve_query",
+                "retrieved_count": len(selected_union),
+                "simmax": simmax,
+                "roles": role_traces,
+            },
+        }
+
     def _generate_raw(self, prompt: str, *, memory_context: str = "") -> str:
         planner_output = self._call_role(
             role_system_prompt=PLANNER_PROMPT,
             user_content=prompt,
-            memory_context=memory_context,
+            memory_context=self._role_memory_context("planner", fallback=memory_context),
         )
         coder_output = self._call_role(
             role_system_prompt=CODER_PROMPT,
             user_content=self._compose_coder_input(prompt, planner_output),
-            memory_context=memory_context,
+            memory_context=self._role_memory_context("coder", fallback=memory_context),
         )
         reviewer_output = self._call_role(
             role_system_prompt=REVIEWER_PROMPT,
             user_content=self._compose_reviewer_input(prompt, planner_output, coder_output),
-            memory_context=memory_context,
+            memory_context=self._role_memory_context("reviewer", fallback=memory_context),
         )
 
         final_source = reviewer_output or coder_output
@@ -124,6 +235,21 @@ class SocialBCBRunner(BCBRunner):
             planner_output=planner_output,
             coder_output=coder_output,
             reviewer_output=reviewer_output,
+            role_retrievals=self._active_role_retrievals,
+        )
+
+    def _role_memory_context(self, agent_id: str, *, fallback: str) -> str:
+        return self._active_role_memory_contexts.get(agent_id) or fallback
+
+    @staticmethod
+    def _role_retrieval_query(prompt: str, *, role: str, focus: str) -> str:
+        return "\n\n".join(
+            [
+                prompt,
+                "[S-MemRL ROLE RETRIEVAL]",
+                f"Role: {role}",
+                f"Retrieve memories useful for: {focus}.",
+            ]
         )
 
     def _call_role(
@@ -189,6 +315,7 @@ class SocialBCBRunner(BCBRunner):
         planner_output: str,
         coder_output: str,
         reviewer_output: str,
+        role_retrievals: Dict[str, Dict[str, Any]] | None = None,
     ) -> str:
         # Keep the final code block first because the upstream BCB runner extracts
         # the first fenced code block from raw_response.
@@ -197,6 +324,7 @@ class SocialBCBRunner(BCBRunner):
             planner_output=planner_output,
             coder_output=coder_output,
             reviewer_output=reviewer_output,
+            role_retrievals=role_retrievals,
         )
         return "\n\n".join(
             [
@@ -307,7 +435,29 @@ class SocialBCBRunner(BCBRunner):
         )
         private_reward = 1.0 if eval_res.get("status") == "PASS" else -1.0
         dual_q_updates: Dict[str, Dict[str, float]] = {}
-        if selected_ids and hasattr(self.mem, "update_dual_q_values"):
+        role_memory_rewards = _role_memory_social_rewards(
+            trace.get("role_retrieval", {}), social_rewards
+        )
+        if role_memory_rewards and hasattr(self.mem, "update_dual_q_values"):
+            for mem_id, rewards in role_memory_rewards.items():
+                if not rewards:
+                    continue
+                role_social = sum(rewards) / float(len(rewards))
+                try:
+                    dual_q_updates.update(
+                        self.mem.update_dual_q_values(
+                            retrieved_ids=[mem_id],
+                            r_private=private_reward,
+                            r_social=role_social,
+                            source="s_memrl_social_bcb_role_task",
+                        )
+                    )
+                except Exception:
+                    logger.warning(
+                        "S-MemRL role dual-Q update failed for %s", task_id, exc_info=True
+                    )
+                    record["warnings"].append("role dual-Q update failed")
+        elif selected_ids and hasattr(self.mem, "update_dual_q_values"):
             try:
                 dual_q_updates = self.mem.update_dual_q_values(
                     retrieved_ids=list(selected_ids),
@@ -327,6 +477,7 @@ class SocialBCBRunner(BCBRunner):
                 "social_credit": social_rewards,
                 "social_critic_warnings": "|".join(record["warnings"]),
                 "dual_q_updates": dual_q_updates,
+                "role_retrieval": trace.get("role_retrieval", {}),
             },
             "metadata": {
                 "social_trace_schema": trace.get("schema"),
@@ -339,6 +490,7 @@ class SocialBCBRunner(BCBRunner):
                 "q_social_by_agent": social_rewards,
                 "q_private_source": "bigcodebench_pass_fail",
                 "q_social_source": "llm_mca_trace_critic",
+                "role_retrieval": trace.get("role_retrieval", {}),
             },
             "logs": {"social_credit": record},
         }
@@ -365,6 +517,7 @@ class SocialBCBRunner(BCBRunner):
             "critic_temperature": self.critic_temperature,
             "critic_max_tokens": self.critic_max_tokens,
             "critic_max_retries": self.critic_max_retries,
+            "enable_role_retrieval": self.enable_role_retrieval,
         }
 
     @staticmethod
@@ -392,6 +545,7 @@ class SocialBCBRunner(BCBRunner):
             "retrieval": {
                 "selected_memory_ids": list(selected_ids),
                 "trace": retrieval_trace,
+                "role_retrieval": trace.get("role_retrieval", {}),
             },
             "trajectory": {
                 "schema": trace.get("schema"),
@@ -408,28 +562,34 @@ def build_social_trace_payload(
     planner_output: str,
     coder_output: str,
     reviewer_output: str,
+    role_retrievals: Dict[str, Dict[str, Any]] | None = None,
 ) -> Dict[str, Any]:
+    role_retrievals = role_retrievals or {}
     return {
         "schema": SOCIAL_TRACE_SCHEMA,
         "final_code_present": bool((final_code or "").strip()),
+        "role_retrieval": role_retrievals,
         "agents": [
             {
                 "agent_id": "planner",
                 "role": "Planner",
                 "phase": "planning",
                 "output": planner_output or "",
+                "retrieval": role_retrievals.get("planner", {}),
             },
             {
                 "agent_id": "coder",
                 "role": "Coder",
                 "phase": "implementation",
                 "output": coder_output or "",
+                "retrieval": role_retrievals.get("coder", {}),
             },
             {
                 "agent_id": "reviewer",
                 "role": "Reviewer",
                 "phase": "review",
                 "output": reviewer_output or "",
+                "retrieval": role_retrievals.get("reviewer", {}),
             },
         ],
     }
@@ -478,6 +638,28 @@ def _truncate_agents_for_critic(raw_agents: Any) -> List[Dict[str, Any]]:
             }
         )
     return agents
+
+
+def _role_memory_social_rewards(
+    role_retrieval: Any,
+    social_rewards: Dict[str, float],
+) -> Dict[str, List[float]]:
+    if not isinstance(role_retrieval, dict):
+        return {}
+    memory_rewards: Dict[str, List[float]] = {}
+    for agent_id, retrieval in role_retrieval.items():
+        if not isinstance(retrieval, dict):
+            continue
+        if agent_id not in social_rewards:
+            continue
+        selected_ids = retrieval.get("selected_ids", [])
+        if not isinstance(selected_ids, list):
+            continue
+        for mem_id in selected_ids:
+            if not mem_id:
+                continue
+            memory_rewards.setdefault(str(mem_id), []).append(float(social_rewards[agent_id]))
+    return memory_rewards
 
 
 @dataclass(frozen=True)
