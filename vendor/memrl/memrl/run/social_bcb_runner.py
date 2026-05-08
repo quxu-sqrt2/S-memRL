@@ -10,14 +10,19 @@ the upstream BCBRunner path for the first integration milestone.
 
 from __future__ import annotations
 
+import json
 import logging
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from memrl.bigcodebench_eval.bcb_adapter import extract_code_from_response
 from memrl.run.bcb_runner import BCBRunner, DEFAULT_SYSTEM_PROMPT
 
 
 logger = logging.getLogger(__name__)
+
+SOCIAL_TRACE_SCHEMA = "s_memrl.social_bcb_trace.v1"
+SOCIAL_TRACE_JSON_MARKER = "[S-MEMRL TRACE JSON]"
+SOCIAL_TRACE_TEXT_MARKER = "[S-MEMRL TRACE TEXT]"
 
 
 SOCIAL_SYSTEM_PROMPT = (
@@ -168,10 +173,18 @@ class SocialBCBRunner(BCBRunner):
     ) -> str:
         # Keep the final code block first because the upstream BCB runner extracts
         # the first fenced code block from raw_response.
+        trace = build_social_trace_payload(
+            final_code=final_code,
+            planner_output=planner_output,
+            coder_output=coder_output,
+            reviewer_output=reviewer_output,
+        )
         return "\n\n".join(
             [
                 "```python\n" + final_code.strip() + "\n```",
-                "[S-MEMRL MULTI-AGENT TRACE]",
+                SOCIAL_TRACE_JSON_MARKER,
+                json.dumps(trace, ensure_ascii=True, separators=(",", ":")),
+                SOCIAL_TRACE_TEXT_MARKER,
                 "[PLANNER]",
                 planner_output or "(empty)",
                 "[CODER]",
@@ -180,3 +193,54 @@ class SocialBCBRunner(BCBRunner):
                 reviewer_output or "(empty)",
             ]
         ).strip()
+
+
+def build_social_trace_payload(
+    *,
+    final_code: str,
+    planner_output: str,
+    coder_output: str,
+    reviewer_output: str,
+) -> Dict[str, Any]:
+    return {
+        "schema": SOCIAL_TRACE_SCHEMA,
+        "final_code_present": bool((final_code or "").strip()),
+        "agents": [
+            {
+                "agent_id": "planner",
+                "role": "Planner",
+                "phase": "planning",
+                "output": planner_output or "",
+            },
+            {
+                "agent_id": "coder",
+                "role": "Coder",
+                "phase": "implementation",
+                "output": coder_output or "",
+            },
+            {
+                "agent_id": "reviewer",
+                "role": "Reviewer",
+                "phase": "review",
+                "output": reviewer_output or "",
+            },
+        ],
+    }
+
+
+def extract_social_trace_payload(raw_response: str) -> Dict[str, Any]:
+    marker_index = raw_response.find(SOCIAL_TRACE_JSON_MARKER)
+    if marker_index < 0:
+        return {}
+
+    after_marker = raw_response[marker_index + len(SOCIAL_TRACE_JSON_MARKER) :]
+    for line in after_marker.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError:
+            return {}
+        return payload if isinstance(payload, dict) else {}
+    return {}

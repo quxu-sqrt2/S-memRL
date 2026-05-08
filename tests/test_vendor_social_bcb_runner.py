@@ -11,7 +11,12 @@ if str(VENDORED_MEMRL) not in sys.path:
 from memrl.bigcodebench_eval.bcb_adapter import extract_code_from_response
 from memrl.configs.config import MempConfig
 from memrl.run.bcb_runner import BCBSelection
-from memrl.run.social_bcb_runner import SocialBCBRunner
+from memrl.run.social_bcb_runner import (
+    SOCIAL_TRACE_JSON_MARKER,
+    SOCIAL_TRACE_TEXT_MARKER,
+    SocialBCBRunner,
+    extract_social_trace_payload,
+)
 from run.run_social_bcb import resolve_output_root, resolve_runtime_root
 
 
@@ -42,10 +47,21 @@ def test_social_bcb_runner_returns_final_code_block_first(tmp_path: Path):
     raw = runner._generate_raw("Write task_func.", memory_context="")
 
     assert extract_code_from_response(raw) == "def task_func():\n    return 1"
-    assert "[S-MEMRL MULTI-AGENT TRACE]" in raw
+    assert SOCIAL_TRACE_JSON_MARKER in raw
+    assert SOCIAL_TRACE_TEXT_MARKER in raw
     assert "[PLANNER]" in raw
     assert "[CODER]" in raw
     assert "[REVIEWER]" in raw
+
+    trace = extract_social_trace_payload(raw)
+    assert trace["schema"] == "s_memrl.social_bcb_trace.v1"
+    assert trace["final_code_present"] is True
+    assert [agent["agent_id"] for agent in trace["agents"]] == [
+        "planner",
+        "coder",
+        "reviewer",
+    ]
+    assert trace["agents"][1]["phase"] == "implementation"
 
 
 def test_vendored_memrl_config_expands_environment(monkeypatch):

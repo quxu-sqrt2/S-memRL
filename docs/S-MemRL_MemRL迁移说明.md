@@ -48,6 +48,14 @@ BigCodeBench extraction path remains compatible. The complete multi-agent
 transcript is appended after the code block and therefore becomes available to
 MemRL memory builders as the trajectory.
 
+The transcript now contains both:
+
+- `[S-MEMRL TRACE JSON]`: one compact JSON object with schema
+  `s_memrl.social_bcb_trace.v1`, agent ids, roles, phases, per-role outputs,
+  and whether final code was extractable.
+- `[S-MEMRL TRACE TEXT]`: the readable Planner/Coder/Reviewer blocks for
+  inspection and memory summarization.
+
 ## What This Version Is
 
 This is a first bridge from MemRL to S-MemRL:
@@ -61,7 +69,8 @@ This is not yet the complete S-MemRL algorithm:
 - Retrieval is still one shared retrieval context per task, not role-specific.
 - Q update still uses the original pass/fail reward path.
 - There is no `q_private / q_social` split yet.
-- There is no LLM-MCA per-role social credit assignment yet.
+- LLM-MCA per-role social credit assignment is not wired into MemRL yet, but
+  the social BCB trajectory now exposes machine-readable role outputs for it.
 - Memory visibility is not yet role-scoped private/shared.
 
 ## Next Milestones
@@ -70,7 +79,8 @@ This is not yet the complete S-MemRL algorithm:
    dependencies in WSL.
 2. Add role-specific retrieval:
    `planner_retrieval`, `coder_retrieval`, `reviewer_retrieval`.
-3. Add per-role credit assignment using the existing S-MemRL LLM-MCA critic.
+3. Wire the existing S-MemRL LLM-MCA critic to the social trace JSON and log
+   per-role social credit.
 4. Add `q_private` and `q_social` metadata fields while preserving MemRL's
    `q_value` for compatibility.
 5. Change retrieval scoring to:
