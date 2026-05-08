@@ -12,6 +12,7 @@ from memrl.bigcodebench_eval.bcb_adapter import extract_code_from_response
 from memrl.configs.config import MempConfig
 from memrl.run.bcb_runner import BCBSelection
 from memrl.run.social_bcb_runner import SocialBCBRunner
+from run.run_social_bcb import resolve_output_root
 
 
 class _FakeLLM:
@@ -58,3 +59,44 @@ def test_vendored_memrl_config_expands_environment(monkeypatch):
     assert cfg.llm.base_url == "https://example.test/v1"
     assert cfg.llm.model == "gpt-test"
     assert cfg.embedding.api_key == "test-key"
+
+
+def test_social_bcb_default_output_uses_native_wsl_home(monkeypatch):
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-22.04")
+    monkeypatch.delenv("S_MEMRL_OUTPUT_DIR", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: Path("/home/ykz"))
+
+    out_root = resolve_output_root(
+        cli_output_dir=None,
+        config_output_dir="./results",
+        repo_root=Path("/mnt/d/mywork/lwwgroup/S-MemRL/vendor/memrl"),
+    )
+
+    assert out_root == Path("/home/ykz/smemrl-results")
+
+
+def test_social_bcb_explicit_output_dir_wins(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-22.04")
+    monkeypatch.setenv("S_MEMRL_OUTPUT_DIR", "/home/ykz/from-env")
+
+    explicit = tmp_path / "explicit"
+    out_root = resolve_output_root(
+        cli_output_dir=str(explicit),
+        config_output_dir="./results",
+        repo_root=Path("/mnt/d/mywork/lwwgroup/S-MemRL/vendor/memrl"),
+    )
+
+    assert out_root == explicit.resolve()
+
+
+def test_social_bcb_env_output_dir_wins_over_default(monkeypatch):
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-22.04")
+    monkeypatch.setenv("S_MEMRL_OUTPUT_DIR", "/home/ykz/from-env")
+
+    out_root = resolve_output_root(
+        cli_output_dir=None,
+        config_output_dir="./results",
+        repo_root=Path("/mnt/d/mywork/lwwgroup/S-MemRL/vendor/memrl"),
+    )
+
+    assert out_root == Path("/home/ykz/from-env")

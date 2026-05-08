@@ -30,6 +30,43 @@ DEFAULT_SPLIT_FILES = {
 }
 
 
+def _running_in_wsl() -> bool:
+    return bool(os.environ.get("WSL_DISTRO_NAME"))
+
+
+def _is_windows_mount(path: Path) -> bool:
+    return str(path.resolve()).startswith("/mnt/")
+
+
+def _is_default_relative_results(path_value: str | None) -> bool:
+    normalized = (path_value or "").strip().replace("\\", "/").rstrip("/")
+    return normalized in {"", ".", "./results", "results"}
+
+
+def resolve_output_root(
+    *,
+    cli_output_dir: str | None,
+    config_output_dir: str | None,
+    repo_root: Path,
+) -> Path:
+    """Choose a MemRL output root that avoids WSL drvfs Qdrant lock issues."""
+    if cli_output_dir:
+        return Path(cli_output_dir).expanduser().resolve()
+
+    env_output_dir = os.environ.get("S_MEMRL_OUTPUT_DIR")
+    if env_output_dir:
+        return Path(env_output_dir).expanduser().resolve()
+
+    if (
+        _running_in_wsl()
+        and _is_windows_mount(repo_root)
+        and _is_default_relative_results(config_output_dir)
+    ):
+        return (Path.home() / "smemrl-results").resolve()
+
+    return Path(config_output_dir or "./results").expanduser().resolve()
+
+
 def setup_logging(project_root: Path, name: str) -> None:
     log_dir = project_root / "logs" / name
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -109,7 +146,13 @@ def main() -> None:
         if default_split is not None and default_split.exists():
             args.split_file = str(default_split)
 
-    out_root = Path(args.output_dir or cfg.experiment.output_dir or "./results").resolve()
+    out_root = resolve_output_root(
+        cli_output_dir=args.output_dir,
+        config_output_dir=cfg.experiment.output_dir,
+        repo_root=project_root,
+    )
+    if args.output_dir is None and out_root.is_absolute():
+        logger.info("Resolved S-MemRL output root: %s", out_root)
     out_dir = out_root / "bigcodebench_eval" / f"{args.split}_{args.subset}" / "social_memory"
     out_dir.mkdir(parents=True, exist_ok=True)
 

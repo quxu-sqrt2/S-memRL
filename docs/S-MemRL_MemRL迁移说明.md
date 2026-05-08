@@ -122,7 +122,6 @@ uv run python vendor/memrl/run/run_social_bcb.py \
   --epochs 1 \
   --split_file vendor/memrl/configs/bigcodebench/splits/sanity_one.json \
   --data_path vendor/memrl/data/bigcodebench/bigcodebench_full.jsonl \
-  --output_dir results/vendor_memrl_social_sanity \
   --retrieve_k 0 \
   --max_tokens 8192 \
   --eval_timeout 20 \
@@ -144,9 +143,12 @@ The sanity run completed the full bridge path:
 - Embedding write and local Qdrant-backed memory cube creation.
 - Snapshot/local cache save.
 
-Known WSL-on-`/mnt/d` caveat:
+WSL output behavior:
 
-- Local Qdrant snapshot copy emits `Operation not permitted` warnings for
-  `.lock`/SQLite files on the Windows-mounted drive.
-- MemRL catches this and continues, but larger MemRL runs should place
-  `--output_dir` under a WSL-native path such as `/home/ykz/smemrl-results`.
+- If `run_social_bcb.py` is launched from a Windows-mounted repo path such as
+  `/mnt/d/...` and no explicit `--output_dir` is passed, the launcher now writes
+  results under `/home/<user>/smemrl-results`.
+- This avoids local Qdrant snapshot warnings caused by copying `.lock` and
+  SQLite files on drvfs.
+- Override with `S_MEMRL_OUTPUT_DIR=/some/native/path` for a shared default, or
+  pass `--output_dir` when a specific location is intended.
