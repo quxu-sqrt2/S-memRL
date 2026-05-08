@@ -145,6 +145,17 @@ def main() -> None:
         default=0,
         help="Skip this many tasks before applying --task-count.",
     )
+    parser.add_argument(
+        "--prescreen-canonical",
+        action="store_true",
+        help="Only auto-select tasks whose canonical solution passes local verification.",
+    )
+    parser.add_argument(
+        "--prescreen-timeout",
+        type=int,
+        default=8,
+        help="Per-task timeout used while prescreening canonical solutions.",
+    )
     parser.add_argument("--variant", choices=EXPERIMENT_VARIANTS, default="social_memory")
     parser.add_argument(
         "--variants",
@@ -160,6 +171,8 @@ def main() -> None:
         task_ids=tuple(args.task_ids) if args.task_ids else None,
         task_count=args.task_count,
         task_offset=args.task_offset,
+        prescreen_canonical=args.prescreen_canonical,
+        prescreen_timeout_seconds=args.prescreen_timeout,
     )
 
     if args.variants:
@@ -209,9 +222,14 @@ def run_experiment_suite(
         )
         summaries.append(variant_summary)
     _write_suite_metrics(output_dir / "aggregate_metrics.csv", summaries)
+    (output_dir / "selected_task_ids.json").write_text(
+        json.dumps(list(task_ids), indent=2),
+        encoding="utf-8",
+    )
     suite_summary = {
         "mode": "live_api" if live_api else "oracle",
         "output_dir": str(output_dir),
+        "selected_task_ids": list(task_ids),
         "variants": summaries,
     }
     (output_dir / "summary.md").write_text(_suite_summary_markdown(suite_summary), encoding="utf-8")
@@ -230,6 +248,10 @@ def run_experiment(
 ) -> dict[str, Any]:
     settings = load_settings(config_path)
     output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "selected_task_ids.json").write_text(
+        json.dumps(list(task_ids), indent=2),
+        encoding="utf-8",
+    )
     tasks_by_id = load_tasks(data_path, task_ids)
     store = SQLiteMemoryStore(output_dir / "memory.sqlite")
     configure_bcb_memories(store, variant)
@@ -392,8 +414,8 @@ def verify_bigcodebench_code(
             return CodeVerificationResult(
                 score=0.0,
                 passed=False,
-                stdout=exc.stdout or "",
-                stderr=(exc.stderr or "") + "\nTIMEOUT",
+                stdout=_coerce_process_text(exc.stdout),
+                stderr=_coerce_process_text(exc.stderr) + "\nTIMEOUT",
                 timeout=True,
             )
     passed = completed.returncode == 0
@@ -403,6 +425,14 @@ def verify_bigcodebench_code(
         stdout=completed.stdout,
         stderr=completed.stderr,
     )
+
+
+def _coerce_process_text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
 
 
 def extract_final_code(trajectory: EpisodeTrajectory) -> str:
@@ -442,15 +472,32 @@ def resolve_task_ids(
     task_ids: tuple[str, ...] | None = None,
     task_count: int | None = None,
     task_offset: int = 0,
+    prescreen_canonical: bool = False,
+    prescreen_timeout_seconds: int = 8,
 ) -> tuple[str, ...]:
     if task_ids:
+        if task_count is not None:
+            raise ValueError("--task-count cannot be combined with explicit --task-ids")
         return task_ids
     if task_count is None:
         return DEFAULT_TASK_IDS
-    return load_task_ids(data_path, count=task_count, offset=task_offset)
+    return load_task_ids(
+        data_path,
+        count=task_count,
+        offset=task_offset,
+        prescreen_canonical=prescreen_canonical,
+        prescreen_timeout_seconds=prescreen_timeout_seconds,
+    )
 
 
-def load_task_ids(path: Path, *, count: int, offset: int = 0) -> tuple[str, ...]:
+def load_task_ids(
+    path: Path,
+    *,
+    count: int,
+    offset: int = 0,
+    prescreen_canonical: bool = False,
+    prescreen_timeout_seconds: int = 8,
+) -> tuple[str, ...]:
     if count <= 0:
         raise ValueError("count must be positive")
     if offset < 0:
@@ -461,6 +508,15 @@ def load_task_ids(path: Path, *, count: int, offset: int = 0) -> tuple[str, ...]
             if index < offset:
                 continue
             row = json.loads(line)
+            if prescreen_canonical:
+                canonical_code = row["code_prompt"] + row["canonical_solution"]
+                verification = verify_bigcodebench_code(
+                    code=canonical_code,
+                    test_code=row["test"],
+                    timeout_seconds=prescreen_timeout_seconds,
+                )
+                if not verification.passed:
+                    continue
             selected.append(row["task_id"])
             if len(selected) >= count:
                 break

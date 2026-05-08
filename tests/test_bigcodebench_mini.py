@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import pytest
 
 from s_memrl.experiments.bigcodebench_mini.run import (
     extract_python_code,
@@ -43,9 +44,28 @@ def test_resolve_task_ids_prefers_explicit_ids():
     ids = resolve_task_ids(
         data_path=Path("external/MemRL/data/bigcodebench/bigcodebench_full.jsonl"),
         task_ids=("BigCodeBench/7",),
-        task_count=3,
+        task_count=None,
     )
     assert ids == ("BigCodeBench/7",)
+
+
+def test_resolve_task_ids_rejects_explicit_ids_with_count():
+    with pytest.raises(ValueError, match="task-count"):
+        resolve_task_ids(
+            data_path=Path("external/MemRL/data/bigcodebench/bigcodebench_full.jsonl"),
+            task_ids=("BigCodeBench/7",),
+            task_count=3,
+        )
+
+
+def test_load_task_ids_can_prescreen_canonical_solutions():
+    ids = load_task_ids(
+        Path("external/MemRL/data/bigcodebench/bigcodebench_full.jsonl"),
+        count=2,
+        prescreen_canonical=True,
+        prescreen_timeout_seconds=8,
+    )
+    assert ids == ("BigCodeBench/1", "BigCodeBench/2")
 
 
 def test_bigcodebench_mini_oracle_mode_runs(tmp_path: Path):
@@ -61,6 +81,7 @@ def test_bigcodebench_mini_oracle_mode_runs(tmp_path: Path):
     assert summary["tasks"] == 2
     assert summary["pass_rate"] == 1.0
     assert (tmp_path / "metrics.csv").exists()
+    assert (tmp_path / "selected_task_ids.json").exists()
     assert (tmp_path / "code_outputs" / "bcb_001.py").exists()
     assert (tmp_path / "trajectories" / "bcb_001.jsonl").exists()
 
@@ -81,6 +102,7 @@ def test_bigcodebench_mini_oracle_suite_runs_variants(tmp_path: Path):
         "social_memory",
     ]
     assert (tmp_path / "aggregate_metrics.csv").exists()
+    assert (tmp_path / "selected_task_ids.json").exists()
     assert (tmp_path / "no_memory" / "metrics.csv").exists()
     assert (tmp_path / "private_only" / "metrics.csv").exists()
     assert (tmp_path / "social_memory" / "metrics.csv").exists()
