@@ -56,7 +56,7 @@ class OpenAIChatClient:
             model_name=model_name,
             messages=messages,
             temperature=self._settings.temperature if temperature is None else temperature,
-            max_tokens=self._settings.max_tokens if max_tokens is None else max_tokens,
+            max_tokens=self._settings.resolved_max_tokens if max_tokens is None else max_tokens,
         )
         choice = completion.choices[0].message
         usage = completion.usage.model_dump() if completion.usage is not None else {}

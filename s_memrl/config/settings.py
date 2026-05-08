@@ -11,6 +11,7 @@ class LLMSettings:
     base_url_env: str = "OPENAI_BASE_URL"
     api_key_env: str = "OPENAI_API_KEY"
     chat_model_env: str = "S_MEMRL_CHAT_MODEL"
+    max_tokens_env: str = "S_MEMRL_MAX_TOKENS"
     max_retries_env: str = "S_MEMRL_CHAT_MAX_RETRIES"
     retry_backoff_env: str = "S_MEMRL_CHAT_RETRY_BACKOFF_SECONDS"
     default_base_url: str = "https://az.gptplus5.com/v1"
@@ -31,6 +32,11 @@ class LLMSettings:
     @property
     def chat_model(self) -> str:
         return os.getenv(self.chat_model_env, self.default_chat_model)
+
+    @property
+    def resolved_max_tokens(self) -> int:
+        raw = os.getenv(self.max_tokens_env)
+        return self.max_tokens if raw is None else int(raw)
 
     @property
     def resolved_max_retries(self) -> int:

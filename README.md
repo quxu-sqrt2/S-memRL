@@ -37,6 +37,7 @@ For LLM-backed experiments, configure an OpenAI-compatible endpoint through envi
 export OPENAI_API_KEY="..."
 export OPENAI_BASE_URL="https://az.gptplus5.com/v1"
 export S_MEMRL_CHAT_MODEL="gpt-5"
+export S_MEMRL_MAX_TOKENS="8192"
 ```
 
 Secrets must not be written into repository files.
@@ -67,6 +68,7 @@ Run the same toy loop with the configured live OpenAI-compatible API:
 export OPENAI_API_KEY="..."
 export OPENAI_BASE_URL="https://az.gptplus5.com/v1"
 export S_MEMRL_CHAT_MODEL="gpt-5"
+export S_MEMRL_MAX_TOKENS="8192"
 python -m s_memrl.experiments.toy_collab.run --live-api --output results/toy_collab_live
 ```
 
@@ -90,6 +92,7 @@ Run the same BigCodeBench mini benchmark with the configured live API:
 export OPENAI_API_KEY="..."
 export OPENAI_BASE_URL="https://az.gptplus5.com/v1"
 export S_MEMRL_CHAT_MODEL="gpt-5"
+export S_MEMRL_MAX_TOKENS="8192"
 export S_MEMRL_CHAT_MAX_RETRIES="10"
 export S_MEMRL_CHAT_RETRY_BACKOFF_SECONDS="1"
 python -m s_memrl.experiments.bigcodebench_mini.run \
