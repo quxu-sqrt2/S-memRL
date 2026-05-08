@@ -81,8 +81,9 @@ This is a first bridge from MemRL to S-MemRL:
 
 This is not yet the complete S-MemRL algorithm:
 
-- Retrieval is still one shared retrieval context per task, not role-specific.
-- Q update still uses the original pass/fail reward path.
+- Retrieval is now role-specific for Planner/Coder/Reviewer in the social BCB
+  runner, but memory visibility is not yet role-scoped private/shared.
+- The original MemRL `q_value` update path is still preserved for compatibility.
 - `q_private / q_social` are stored on new memories and can be used by retrieval
   when `rl_config.use_dual_q` is enabled.
 - LLM-MCA per-role social credit is logged and attached to samples/metadata,
@@ -95,21 +96,25 @@ This is not yet the complete S-MemRL algorithm:
 
 ## Next Milestones
 
-1. Run a small `run_social_bcb.py` sanity check after installing MemRL
-   dependencies in WSL.
-2. Add role-specific retrieval:
-   `planner_retrieval`, `coder_retrieval`, `reviewer_retrieval`.
-3. Use logged social credit to update `q_social` while keeping MemRL `q_value`
-   as a compatibility field.
-4. Add `q_private` and `q_social` metadata fields while preserving MemRL's
-   `q_value` for compatibility.
-5. Change retrieval scoring to:
+Completed integration milestones:
+
+- WSL `run_social_bcb.py` sanity checks.
+- Planner/Coder/Reviewer role-specific retrieval.
+- Social-credit logging and retrieved-memory `q_social` updates.
+- `q_private` and `q_social` metadata while preserving MemRL `q_value`.
+- Dual-Q retrieval scoring:
 
 ```text
 score = w_sim * similarity + w_q * ((1 - lambda_social) * q_private + lambda_social * q_social)
 ```
 
-6. Add private/shared memory visibility and promotion rules.
+Next milestones:
+
+1. Add private/shared memory visibility and promotion rules.
+2. Add larger ablation scripts for no-memory, shared retrieval, role retrieval,
+   and dual-Q settings.
+3. Add per-task failure categorization from stderr, generated code, and social
+   trace.
 
 ## Verification So Far
 

@@ -1,5 +1,59 @@
 # S-MemRL Experiment Log
 
+## 2026-05-08: Vendored MemRL social BCB ablation sanity
+
+Purpose:
+
+- Verify that the MemRL-integrated S-MemRL runner can execute several
+  comparable settings end to end in WSL.
+- Confirm that epoch 2 can retrieve memories written after epoch 1.
+- Confirm that shared retrieval and role-specific retrieval produce distinct
+  dual-Q update sources.
+
+Environment:
+
+- Runner: WSL Ubuntu-22.04, user `ykz`.
+- Repository path: `/mnt/d/mywork/lwwgroup/S-MemRL`.
+- Python environment: `uv` with `UV_PROJECT_ENVIRONMENT=/home/ykz/.venvs/s-memrl`.
+- Model endpoint: OpenAI-compatible API.
+- Model: `gpt-5`.
+- Benchmark split: `vendor/memrl/configs/bigcodebench/splits/sanity_two.json`.
+- Tasks: `BigCodeBench/1`, `BigCodeBench/2`.
+- Epochs: `2`.
+- Completion budget: `8192`.
+
+Commands used the same `run_social_bcb.py` entrypoint with these variant
+differences:
+
+| Variant | Retrieval args | Output root |
+| --- | --- | --- |
+| `no_memory` | `--retrieve_k 0` | `/home/ykz/smemrl-results/ablation_sanity_20260508/no_memory` |
+| `shared_retrieval` | `--retrieve_k 1 --disable_role_retrieval` | `/home/ykz/smemrl-results/ablation_sanity_20260508/shared_retrieval` |
+| `role_retrieval` | `--retrieve_k 1` | `/home/ykz/smemrl-results/ablation_sanity_20260508/role_retrieval` |
+
+Results:
+
+| Variant | Epoch 1 pass@1 | Epoch 2 pass@1 | Epoch 2 retrieval mode | Epoch 2 dual-Q source |
+| --- | ---: | ---: | --- | --- |
+| `no_memory` | `1.00` | `1.00` | no selected memories | none |
+| `shared_retrieval` | `0.50` | `1.00` | `retrieve_query` | `s_memrl_social_bcb_task` |
+| `role_retrieval` | `1.00` | `0.50` | `role_retrieve_query` | `s_memrl_social_bcb_role_task` |
+
+Key observations:
+
+- All three variants completed the full MemRL BCB loop: generation,
+  BigCodeBench evaluation, social-credit logging, memory writing, and final
+  snapshot persistence.
+- `shared_retrieval` retrieved one memory per task in epoch 2 and updated
+  retrieved memories with task-level average social credit.
+- `role_retrieval` retrieved one memory per task in epoch 2; the trace recorded
+  Planner/Coder/Reviewer role retrievals and updated retrieved memories with
+  role-attributed social credit.
+- The two-task result is only a pipeline sanity check, not a performance claim.
+  The `role_retrieval` timeout on `BigCodeBench/2` shows why the next useful
+  step is a scripted small ablation over more tasks, with per-task failure
+  categorization.
+
 ## 2026-05-08: WSL + GPT-5 BigCodeBench 50-task run
 
 Environment:
