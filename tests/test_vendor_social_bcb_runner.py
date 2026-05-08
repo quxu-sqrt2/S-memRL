@@ -9,6 +9,7 @@ if str(VENDORED_MEMRL) not in sys.path:
     sys.path.insert(0, str(VENDORED_MEMRL))
 
 from memrl.bigcodebench_eval.bcb_adapter import extract_code_from_response
+from memrl.configs.config import MempConfig
 from memrl.run.bcb_runner import BCBSelection
 from memrl.run.social_bcb_runner import SocialBCBRunner
 
@@ -44,3 +45,16 @@ def test_social_bcb_runner_returns_final_code_block_first(tmp_path: Path):
     assert "[PLANNER]" in raw
     assert "[CODER]" in raw
     assert "[REVIEWER]" in raw
+
+
+def test_vendored_memrl_config_expands_environment(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://example.test/v1")
+    monkeypatch.setenv("S_MEMRL_CHAT_MODEL", "gpt-test")
+
+    cfg = MempConfig.from_yaml(str(VENDORED_MEMRL / "configs" / "social_bcb_config.yaml"))
+
+    assert cfg.llm.api_key == "test-key"
+    assert cfg.llm.base_url == "https://example.test/v1"
+    assert cfg.llm.model == "gpt-test"
+    assert cfg.embedding.api_key == "test-key"

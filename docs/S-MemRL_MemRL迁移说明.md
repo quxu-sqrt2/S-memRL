@@ -83,6 +83,13 @@ score = w_sim * similarity + w_q * ((1 - lambda_social) * q_private + lambda_soc
 
 ## Verification So Far
 
+Install the minimal MemRL runtime dependencies in the WSL environment:
+
+```bash
+export UV_PROJECT_ENVIRONMENT=/home/ykz/.venvs/s-memrl
+uv sync --extra dev --extra memrl
+```
+
 Current lightweight verification:
 
 ```bash
@@ -92,9 +99,54 @@ uv run pytest
 Result:
 
 ```text
-54 passed
+55 passed
 ```
 
 The new unit test checks that `SocialBCBRunner` returns the Reviewer final code
 as the first code block, which is required for compatibility with the upstream
 BigCodeBench extraction path.
+
+## First Live Sanity Run
+
+Command shape, with secrets supplied only through environment variables:
+
+```bash
+PYTHONPATH=/mnt/d/mywork/lwwgroup/S-MemRL/vendor/memrl \
+OPENAI_API_KEY=... \
+OPENAI_BASE_URL=https://az.gptplus5.com/v1 \
+S_MEMRL_CHAT_MODEL=gpt-5 \
+uv run python vendor/memrl/run/run_social_bcb.py \
+  --config vendor/memrl/configs/social_bcb_config.yaml \
+  --subset full \
+  --split instruct \
+  --epochs 1 \
+  --split_file vendor/memrl/configs/bigcodebench/splits/sanity_one.json \
+  --data_path vendor/memrl/data/bigcodebench/bigcodebench_full.jsonl \
+  --output_dir results/vendor_memrl_social_sanity \
+  --retrieve_k 0 \
+  --max_tokens 8192 \
+  --eval_timeout 20 \
+  --untrusted_hard_timeout 40
+```
+
+Result:
+
+```text
+BigCodeBench/1 train: 1/1 pass, pass@1 = 1.0
+```
+
+The sanity run completed the full bridge path:
+
+- Planner/Coder/Reviewer GPT-5 rollout.
+- Final code extraction by upstream MemRL/BigCodeBench logic.
+- Official BigCodeBench evaluation.
+- MemRL memory write through `MemoryService.add_memories`.
+- Embedding write and local Qdrant-backed memory cube creation.
+- Snapshot/local cache save.
+
+Known WSL-on-`/mnt/d` caveat:
+
+- Local Qdrant snapshot copy emits `Operation not permitted` warnings for
+  `.lock`/SQLite files on the Windows-mounted drive.
+- MemRL catches this and continues, but larger MemRL runs should place
+  `--output_dir` under a WSL-native path such as `/home/ykz/smemrl-results`.

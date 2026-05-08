@@ -13,6 +13,16 @@ import yaml
 import json
 
 
+def _expand_env_vars(value):
+    if isinstance(value, str):
+        return os.path.expandvars(value)
+    if isinstance(value, list):
+        return [_expand_env_vars(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _expand_env_vars(item) for key, item in value.items()}
+    return value
+
+
 class LLMConfig(BaseModel):
     """Configuration for LLM provider."""
     
@@ -268,6 +278,7 @@ class MempConfig(BaseModel):
             
             if config_data is None:
                 config_data = {}
+            config_data = _expand_env_vars(config_data)
                 
             return cls(**config_data)
             
@@ -294,7 +305,8 @@ class MempConfig(BaseModel):
         try:
             with open(config_file, 'r', encoding='utf-8') as f:
                 config_data = json.load(f)
-            
+            config_data = _expand_env_vars(config_data)
+                
             return cls(**config_data)
             
         except json.JSONDecodeError as e:

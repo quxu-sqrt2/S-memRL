@@ -13,6 +13,15 @@ dependencies = [
 dev = [
     "pytest>=8.0",
 ]
+memrl = [
+    "MemoryOS==1.0.0",
+    "chonkie==1.2.1",
+    "click>=8.0",
+    "numpy>=1.24.0",
+    "pandas>=2.0.0",
+    "qdrant-client>=1.17.0",
+    "tenacity>=8.0.0",
+]
 
 [build-system]
 requires = ["hatchling>=1.21"]
