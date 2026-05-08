@@ -132,7 +132,19 @@ def main() -> None:
         default="external/MemRL/data/bigcodebench/bigcodebench_full.jsonl",
     )
     parser.add_argument("--output", default="results/bigcodebench_mini_dev")
-    parser.add_argument("--task-ids", nargs="*", default=list(DEFAULT_TASK_IDS))
+    parser.add_argument("--task-ids", nargs="*", default=None)
+    parser.add_argument(
+        "--task-count",
+        type=int,
+        default=None,
+        help="Use the first N tasks from the BigCodeBench data file when task ids are not provided.",
+    )
+    parser.add_argument(
+        "--task-offset",
+        type=int,
+        default=0,
+        help="Skip this many tasks before applying --task-count.",
+    )
     parser.add_argument("--variant", choices=EXPERIMENT_VARIANTS, default="social_memory")
     parser.add_argument(
         "--variants",
@@ -143,13 +155,19 @@ def main() -> None:
     parser.add_argument("--live-api", action="store_true")
     parser.add_argument("--timeout", type=int, default=12)
     args = parser.parse_args()
+    task_ids = resolve_task_ids(
+        data_path=Path(args.data),
+        task_ids=tuple(args.task_ids) if args.task_ids else None,
+        task_count=args.task_count,
+        task_offset=args.task_offset,
+    )
 
     if args.variants:
         summary = run_experiment_suite(
             config_path=Path(args.config),
             data_path=Path(args.data),
             output_dir=Path(args.output),
-            task_ids=tuple(args.task_ids),
+            task_ids=task_ids,
             variants=tuple(args.variants),
             live_api=args.live_api,
             timeout_seconds=args.timeout,
@@ -159,7 +177,7 @@ def main() -> None:
             config_path=Path(args.config),
             data_path=Path(args.data),
             output_dir=Path(args.output),
-            task_ids=tuple(args.task_ids),
+            task_ids=task_ids,
             variant=args.variant,
             live_api=args.live_api,
             timeout_seconds=args.timeout,
@@ -416,6 +434,39 @@ def load_tasks(path: Path, task_ids: tuple[str, ...]) -> dict[str, dict[str, Any
     if missing:
         raise ValueError(f"Missing BigCodeBench tasks: {sorted(missing)}")
     return found
+
+
+def resolve_task_ids(
+    *,
+    data_path: Path,
+    task_ids: tuple[str, ...] | None = None,
+    task_count: int | None = None,
+    task_offset: int = 0,
+) -> tuple[str, ...]:
+    if task_ids:
+        return task_ids
+    if task_count is None:
+        return DEFAULT_TASK_IDS
+    return load_task_ids(data_path, count=task_count, offset=task_offset)
+
+
+def load_task_ids(path: Path, *, count: int, offset: int = 0) -> tuple[str, ...]:
+    if count <= 0:
+        raise ValueError("count must be positive")
+    if offset < 0:
+        raise ValueError("offset must be non-negative")
+    selected: list[str] = []
+    with path.open("r", encoding="utf-8") as f:
+        for index, line in enumerate(f):
+            if index < offset:
+                continue
+            row = json.loads(line)
+            selected.append(row["task_id"])
+            if len(selected) >= count:
+                break
+    if len(selected) < count:
+        raise ValueError(f"Requested {count} task ids, but only found {len(selected)}")
+    return tuple(selected)
 
 
 def configure_bcb_memories(store: SQLiteMemoryStore, variant: ExperimentVariant) -> None:
