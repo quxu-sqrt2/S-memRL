@@ -3,6 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 
+import pytest
+
+from s_memrl.credit.parser import AgentCredit, CriticParseResult
+
 
 VENDORED_MEMRL = Path(__file__).resolve().parents[1] / "vendor" / "memrl"
 if str(VENDORED_MEMRL) not in sys.path:
@@ -30,6 +34,19 @@ class _FakeLLM:
         if "You are the Reviewer" in system:
             return "```python\ndef task_func():\n    return 1\n```"
         raise AssertionError("unexpected role prompt")
+
+
+class _FakeSocialCritic:
+    def evaluate(self, payload, expected_agent_ids):  # noqa: ANN001
+        assert payload["trajectory"]["schema"] == "s_memrl.social_bcb_trace.v1"
+        assert expected_agent_ids == ["planner", "coder", "reviewer"]
+        return CriticParseResult(
+            agents={
+                "planner": AgentCredit(agent_id="planner", r_social=0.2),
+                "coder": AgentCredit(agent_id="coder", r_social=0.4),
+                "reviewer": AgentCredit(agent_id="reviewer", r_social=0.6),
+            }
+        )
 
 
 def test_social_bcb_runner_returns_final_code_block_first(tmp_path: Path):
@@ -62,6 +79,67 @@ def test_social_bcb_runner_returns_final_code_block_first(tmp_path: Path):
         "reviewer",
     ]
     assert trace["agents"][1]["phase"] == "implementation"
+
+
+def test_social_bcb_hook_logs_social_credit(tmp_path: Path):
+    runner = SocialBCBRunner(
+        root=VENDORED_MEMRL,
+        selection=BCBSelection(),
+        llm=_FakeLLM(),
+        memory_service=None,
+        output_dir=str(tmp_path),
+        model_name="fake",
+        retrieve_k=0,
+        bcb_repo=str(VENDORED_MEMRL / "3rdparty" / "bigcodebench-main"),
+        social_critic=_FakeSocialCritic(),
+    )
+    raw = runner._generate_raw("Write task_func.", memory_context="")
+
+    extra = runner._after_task_evaluated(
+        task={"task_id": "BigCodeBench/1", "entry_point": "task_func"},
+        prompt="Write task_func.",
+        raw_response=raw,
+        code=extract_code_from_response(raw),
+        eval_res={"status": "PASS"},
+        selected_ids=["M1"],
+        retrieved_topk_queries=None,
+        retrieval_trace={"retrieved_count": 1},
+        epoch=1,
+        phase="train",
+    )
+
+    assert extra["sample"]["social_credit_avg"] == pytest.approx(0.4)
+    assert extra["metadata"]["social_credit_by_agent"]["reviewer"] == 0.6
+    log = extra["logs"]["social_credit"]
+    assert log["task_id"] == "BigCodeBench/1"
+    assert [agent["agent_id"] for agent in log["agents"]] == [
+        "planner",
+        "coder",
+        "reviewer",
+    ]
+
+
+def test_social_bcb_extra_run_config_records_critic_settings(tmp_path: Path):
+    runner = SocialBCBRunner(
+        root=VENDORED_MEMRL,
+        selection=BCBSelection(),
+        llm=_FakeLLM(),
+        memory_service=None,
+        output_dir=str(tmp_path),
+        model_name="fake",
+        retrieve_k=0,
+        bcb_repo=str(VENDORED_MEMRL / "3rdparty" / "bigcodebench-main"),
+        enable_social_critic=False,
+        critic_model="critic-fake",
+        critic_max_tokens=4321,
+    )
+
+    cfg = runner._extra_run_config()
+
+    assert cfg["social_trace_schema"] == "s_memrl.social_bcb_trace.v1"
+    assert cfg["enable_social_critic"] is False
+    assert cfg["critic_model"] == "critic-fake"
+    assert cfg["critic_max_tokens"] == 4321
 
 
 def test_vendored_memrl_config_expands_environment(monkeypatch):

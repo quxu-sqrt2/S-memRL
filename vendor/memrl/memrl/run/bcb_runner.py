@@ -351,6 +351,27 @@ class BCBRunner:
     def _generate_code(self, prompt: str, *, memory_context: str = "") -> str:
         return extract_code_from_response(self._generate_raw(prompt, memory_context=memory_context))
 
+    def _after_task_evaluated(
+        self,
+        *,
+        task: Dict[str, Any],
+        prompt: str,
+        raw_response: str,
+        code: str,
+        eval_res: Dict[str, Any],
+        selected_ids: List[str],
+        retrieved_topk_queries: Optional[List[Tuple[str, float]]],
+        retrieval_trace: Dict[str, Any],
+        epoch: int,
+        phase: str,
+    ) -> Dict[str, Any]:
+        """Hook for subclasses to attach task-level logs, samples, and metadata."""
+        return {}
+
+    def _extra_run_config(self) -> Dict[str, Any]:
+        """Hook for subclasses to persist additional run-level configuration."""
+        return {}
+
     # -------------------------- I/O helpers --------------------------
 
     @staticmethod
@@ -424,6 +445,7 @@ class BCBRunner:
 
         samples: List[Dict[str, Any]] = []
         retrieval_logs: List[Dict[str, Any]] = []
+        auxiliary_logs: Dict[str, List[Dict[str, Any]]] = {}
 
         pass_count = 0
         total = len(task_ids)
@@ -556,6 +578,20 @@ class BCBRunner:
             eval_res = self._evaluate_one(task=task, code=code)
             ok = eval_res.get("status") == "PASS"
             pass_count += 1 if ok else 0
+            task_extra = self._after_task_evaluated(
+                task=task,
+                prompt=prompt,
+                raw_response=raw_response,
+                code=code,
+                eval_res=eval_res,
+                selected_ids=selected_ids,
+                retrieved_topk_queries=retrieved_topk_queries,
+                retrieval_trace=retrieval_trace,
+                epoch=epoch,
+                phase=phase,
+            )
+            if not isinstance(task_extra, dict):
+                task_extra = {}
 
             sample = {
                 "task_id": task_id,
@@ -568,7 +604,21 @@ class BCBRunner:
                 "status": eval_res.get("status"),
                 "error": eval_res.get("error"),
             }
+            sample_extra = task_extra.get("sample")
+            if isinstance(sample_extra, dict):
+                sample.update(sample_extra)
             samples.append(sample)
+
+            extra_logs = task_extra.get("logs")
+            if isinstance(extra_logs, dict):
+                for log_name, payload in extra_logs.items():
+                    if not isinstance(log_name, str) or not log_name:
+                        continue
+                    rows = auxiliary_logs.setdefault(log_name, [])
+                    if isinstance(payload, list):
+                        rows.extend(row for row in payload if isinstance(row, dict))
+                    elif isinstance(payload, dict):
+                        rows.append(payload)
 
             if update_memory:
                 meta = {
@@ -587,6 +637,9 @@ class BCBRunner:
                     "phase": phase,
                     "model": self.model_name,
                 }
+                metadata_extra = task_extra.get("metadata")
+                if isinstance(metadata_extra, dict):
+                    meta.update(metadata_extra)
                 retrieval_for_traj = None
                 if selected_ids or retrieval_trace:
                     retrieval_for_traj = {
@@ -660,6 +713,11 @@ class BCBRunner:
 
         # store retrieval traces (useful for debugging)
         write_samples(retrieval_logs, os.path.join(phase_dir, "memory_retrieval.jsonl"))
+        for log_name, rows in auxiliary_logs.items():
+            safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", log_name).strip("._")
+            if not safe_name or not rows:
+                continue
+            write_samples(rows, os.path.join(phase_dir, f"{safe_name}.jsonl"))
 
         return {
             "total": total,
@@ -698,6 +756,9 @@ class BCBRunner:
             "bcb_repo": self.bcb_repo,
             "created_at": datetime.now().isoformat(),
         }
+        extra_run_cfg = self._extra_run_config()
+        if isinstance(extra_run_cfg, dict):
+            run_cfg.update(extra_run_cfg)
         self._save_json(os.path.join(self.output_dir, "run_config.json"), run_cfg)
 
         epoch_summaries: List[Dict[str, Any]] = []

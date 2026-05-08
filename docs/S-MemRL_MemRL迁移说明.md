@@ -56,12 +56,18 @@ The transcript now contains both:
 - `[S-MEMRL TRACE TEXT]`: the readable Planner/Coder/Reviewer blocks for
   inspection and memory summarization.
 
+The critic receives a bounded view of this trace: long task prompts, role
+outputs, and final code previews are truncated before the LLM-MCA call. This
+keeps per-task social credit more stable and reduces completion truncation.
+
 ## What This Version Is
 
 This is a first bridge from MemRL to S-MemRL:
 
 - Multi-agent rollout is now inside the MemRL BCB pipeline.
 - Memory write/update/evaluate mechanics remain upstream-compatible.
+- The social runner can run the existing S-MemRL LLM-MCA critic after each task
+  and write per-role social credit to `social_credit.jsonl`.
 - The original MemRL `BCBRunner` remains available for baseline runs.
 
 This is not yet the complete S-MemRL algorithm:
@@ -69,8 +75,8 @@ This is not yet the complete S-MemRL algorithm:
 - Retrieval is still one shared retrieval context per task, not role-specific.
 - Q update still uses the original pass/fail reward path.
 - There is no `q_private / q_social` split yet.
-- LLM-MCA per-role social credit assignment is not wired into MemRL yet, but
-  the social BCB trajectory now exposes machine-readable role outputs for it.
+- LLM-MCA per-role social credit is logged and attached to samples/metadata,
+  but it does not yet drive MemRL Q updates.
 - Memory visibility is not yet role-scoped private/shared.
 
 ## Next Milestones
@@ -79,8 +85,8 @@ This is not yet the complete S-MemRL algorithm:
    dependencies in WSL.
 2. Add role-specific retrieval:
    `planner_retrieval`, `coder_retrieval`, `reviewer_retrieval`.
-3. Wire the existing S-MemRL LLM-MCA critic to the social trace JSON and log
-   per-role social credit.
+3. Use logged social credit to update `q_social` while keeping MemRL `q_value`
+   as a compatibility field.
 4. Add `q_private` and `q_social` metadata fields while preserving MemRL's
    `q_value` for compatibility.
 5. Change retrieval scoring to:
@@ -134,6 +140,7 @@ uv run python vendor/memrl/run/run_social_bcb.py \
   --data_path vendor/memrl/data/bigcodebench/bigcodebench_full.jsonl \
   --retrieve_k 0 \
   --max_tokens 8192 \
+  --critic_max_tokens 4096 \
   --eval_timeout 20 \
   --untrusted_hard_timeout 40
 ```
@@ -149,14 +156,18 @@ The sanity run completed the full bridge path:
 - Planner/Coder/Reviewer GPT-5 rollout.
 - Final code extraction by upstream MemRL/BigCodeBench logic.
 - Official BigCodeBench evaluation.
+- LLM-MCA social credit logging in `epoch*/train/social_credit.jsonl`.
 - MemRL memory write through `MemoryService.add_memories`.
 - Embedding write and local Qdrant-backed memory cube creation.
 - Snapshot/local cache save.
 - Verified WSL-native runtime paths after the launcher fix:
   - MemOS user DB: `<run_dir>/runtime/memos_home/.memos/memos_users.db`
   - Active MemRL cube: `<run_dir>/runtime/mem_cubes/...`
-  - Checkpoint snapshots: `<run_dir>/epoch*/snapshot/...` and
-    `<run_dir>/snapshot/final/...`
+- Checkpoint snapshots: `<run_dir>/epoch*/snapshot/...` and
+  `<run_dir>/snapshot/final/...`
+
+The first live social-credit sanity run with bounded critic payloads produced
+non-missing role scores and no critic warnings for `BigCodeBench/1`.
 
 WSL output behavior:
 

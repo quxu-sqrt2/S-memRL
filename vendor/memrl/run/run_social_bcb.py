@@ -135,6 +135,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--retrieve_k", type=int, default=None)
     p.add_argument("--eval_timeout", type=float, default=60.0)
     p.add_argument("--untrusted_hard_timeout", type=float, default=120.0)
+    p.add_argument(
+        "--disable_social_critic",
+        action="store_true",
+        help="Disable LLM-MCA social credit logging for the social runner.",
+    )
+    p.add_argument("--critic_model", type=str, default=None)
+    p.add_argument("--critic_max_tokens", type=int, default=4096)
+    p.add_argument("--critic_max_retries", type=int, default=1)
     return p.parse_args()
 
 
@@ -292,6 +300,11 @@ def main() -> None:
         bcb_repo=args.bcb_repo,
         untrusted_hard_timeout_s=float(args.untrusted_hard_timeout),
         eval_timeout_s=float(args.eval_timeout),
+        enable_social_critic=not bool(args.disable_social_critic),
+        critic_model=args.critic_model or cfg.llm.model,
+        critic_temperature=0.0,
+        critic_max_tokens=int(args.critic_max_tokens),
+        critic_max_retries=int(args.critic_max_retries),
     )
 
     logger.info("S-MemRL BCB run_dir: %s", run_dir)

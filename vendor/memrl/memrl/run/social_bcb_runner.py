@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 from typing import Any, Dict, List
 
 from memrl.bigcodebench_eval.bcb_adapter import extract_code_from_response
@@ -74,9 +75,27 @@ Return exactly one fenced ```python code block and no prose.
 class SocialBCBRunner(BCBRunner):
     """BCBRunner variant with a Planner/Coder/Reviewer generation rollout."""
 
-    def __init__(self, **kwargs):
+    def __init__(
+        self,
+        *,
+        enable_social_critic: bool = True,
+        social_critic: Any = None,
+        critic_model: str | None = None,
+        critic_temperature: float = 0.0,
+        critic_max_tokens: int = 4096,
+        critic_max_retries: int = 1,
+        **kwargs,
+    ):
+        self.enable_social_critic = bool(enable_social_critic)
+        self.social_critic = social_critic
+        self.critic_model = critic_model
+        self.critic_temperature = float(critic_temperature)
+        self.critic_max_tokens = int(critic_max_tokens)
+        self.critic_max_retries = int(critic_max_retries)
         kwargs.setdefault("system_prompt", SOCIAL_SYSTEM_PROMPT)
         super().__init__(**kwargs)
+        if self.enable_social_critic and self.social_critic is None:
+            self.social_critic = self._build_default_social_critic()
 
     def _generate_raw(self, prompt: str, *, memory_context: str = "") -> str:
         planner_output = self._call_role(
@@ -194,6 +213,172 @@ class SocialBCBRunner(BCBRunner):
             ]
         ).strip()
 
+    def _after_task_evaluated(
+        self,
+        *,
+        task: Dict[str, Any],
+        prompt: str,
+        raw_response: str,
+        code: str,
+        eval_res: Dict[str, Any],
+        selected_ids: List[str],
+        retrieved_topk_queries: Any,
+        retrieval_trace: Dict[str, Any],
+        epoch: int,
+        phase: str,
+    ) -> Dict[str, Any]:
+        trace = extract_social_trace_payload(raw_response)
+        if not trace:
+            return {
+                "sample": {"social_trace_schema": None},
+                "metadata": {"social_trace_schema": None},
+            }
+
+        task_id = str(task.get("task_id", "unknown"))
+        expected_agent_ids = [
+            str(agent.get("agent_id"))
+            for agent in trace.get("agents", [])
+            if isinstance(agent, dict) and agent.get("agent_id")
+        ]
+        record: Dict[str, Any] = {
+            "task_id": task_id,
+            "epoch": epoch,
+            "phase": phase,
+            "eval_status": eval_res.get("status"),
+            "eval_error": eval_res.get("error"),
+            "global_success": eval_res.get("status") == "PASS",
+            "trace_schema": trace.get("schema"),
+            "final_code_present": trace.get("final_code_present"),
+            "selected_memory_ids": list(selected_ids),
+            "retrieval_trace": retrieval_trace,
+            "agents": [],
+            "warnings": [],
+        }
+
+        critic_result = None
+        if self.enable_social_critic and self.social_critic is not None:
+            try:
+                critic_result = self.social_critic.evaluate(
+                    self._build_critic_payload(
+                        task=task,
+                        prompt=prompt,
+                        code=code,
+                        eval_res=eval_res,
+                        selected_ids=selected_ids,
+                        retrieval_trace=retrieval_trace,
+                        trace=trace,
+                    ),
+                    expected_agent_ids,
+                )
+                record["warnings"] = list(getattr(critic_result, "warnings", []) or [])
+            except Exception:
+                logger.warning("S-MemRL social critic failed for %s", task_id, exc_info=True)
+                record["warnings"] = ["social critic call failed"]
+
+        agents_by_id: Dict[str, Dict[str, Any]] = {
+            str(agent.get("agent_id")): agent
+            for agent in trace.get("agents", [])
+            if isinstance(agent, dict) and agent.get("agent_id")
+        }
+        social_rewards: Dict[str, float] = {}
+        for agent_id in expected_agent_ids:
+            agent = agents_by_id.get(agent_id, {})
+            credit = None
+            if critic_result is not None:
+                credit = getattr(critic_result, "agents", {}).get(agent_id)
+            r_social = float(getattr(credit, "r_social", 0.0) if credit is not None else 0.0)
+            social_rewards[agent_id] = r_social
+            record["agents"].append(
+                {
+                    "agent_id": agent_id,
+                    "role": agent.get("role"),
+                    "phase": agent.get("phase"),
+                    "r_social": r_social,
+                    "subscores": getattr(credit, "subscores", {}) if credit is not None else {},
+                    "rationale": getattr(credit, "rationale", "") if credit is not None else "",
+                    "missing": bool(getattr(credit, "missing", False)) if credit is not None else True,
+                }
+            )
+
+        avg_social = (
+            sum(social_rewards.values()) / float(len(social_rewards))
+            if social_rewards
+            else 0.0
+        )
+        return {
+            "sample": {
+                "social_trace_schema": trace.get("schema"),
+                "social_credit_avg": avg_social,
+                "social_credit": social_rewards,
+                "social_critic_warnings": "|".join(record["warnings"]),
+            },
+            "metadata": {
+                "social_trace_schema": trace.get("schema"),
+                "social_credit_avg": avg_social,
+                "social_credit_by_agent": social_rewards,
+                "social_critic_warnings": record["warnings"],
+            },
+            "logs": {"social_credit": record},
+        }
+
+    def _build_default_social_critic(self) -> Any:
+        try:
+            from s_memrl.credit import LLMMCACritic
+        except Exception:
+            logger.warning("S-MemRL critic package is unavailable", exc_info=True)
+            return None
+
+        return LLMMCACritic(
+            _MemRLCriticChatClient(self.llm, max_tokens=self.critic_max_tokens),
+            model=self.critic_model or self.model_name,
+            temperature=self.critic_temperature,
+            max_retries=self.critic_max_retries,
+        )
+
+    def _extra_run_config(self) -> Dict[str, Any]:
+        return {
+            "social_trace_schema": SOCIAL_TRACE_SCHEMA,
+            "enable_social_critic": self.enable_social_critic,
+            "critic_model": self.critic_model or self.model_name,
+            "critic_temperature": self.critic_temperature,
+            "critic_max_tokens": self.critic_max_tokens,
+            "critic_max_retries": self.critic_max_retries,
+        }
+
+    @staticmethod
+    def _build_critic_payload(
+        *,
+        task: Dict[str, Any],
+        prompt: str,
+        code: str,
+        eval_res: Dict[str, Any],
+        selected_ids: List[str],
+        retrieval_trace: Dict[str, Any],
+        trace: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        return {
+            "task": {
+                "task_id": task.get("task_id"),
+                "entry_point": task.get("entry_point"),
+                "prompt": _truncate_for_critic(prompt, limit=3000),
+            },
+            "verification": {
+                "status": eval_res.get("status"),
+                "error": eval_res.get("error"),
+                "score": 1.0 if eval_res.get("status") == "PASS" else 0.0,
+            },
+            "retrieval": {
+                "selected_memory_ids": list(selected_ids),
+                "trace": retrieval_trace,
+            },
+            "trajectory": {
+                "schema": trace.get("schema"),
+                "agents": _truncate_agents_for_critic(trace.get("agents", [])),
+                "final_code_present": trace.get("final_code_present"),
+                "final_code_preview": _truncate_for_critic(code, limit=1500),
+            },
+        }
+
 
 def build_social_trace_payload(
     *,
@@ -244,3 +429,68 @@ def extract_social_trace_payload(raw_response: str) -> Dict[str, Any]:
             return {}
         return payload if isinstance(payload, dict) else {}
     return {}
+
+
+def _truncate_for_critic(value: Any, *, limit: int) -> str:
+    text = str(value or "")
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n[...truncated for critic...]"
+
+
+def _truncate_agents_for_critic(raw_agents: Any) -> List[Dict[str, Any]]:
+    if not isinstance(raw_agents, list):
+        return []
+    agents: List[Dict[str, Any]] = []
+    for raw in raw_agents:
+        if not isinstance(raw, dict):
+            continue
+        output = str(raw.get("output", "") or "")
+        agents.append(
+            {
+                "agent_id": raw.get("agent_id"),
+                "role": raw.get("role"),
+                "phase": raw.get("phase"),
+                "output": _truncate_for_critic(output, limit=2500),
+                "output_truncated": len(output) > 2500,
+            }
+        )
+    return agents
+
+
+@dataclass(frozen=True)
+class _CriticChatResponse:
+    content: str
+    model: str
+    usage: Dict[str, Any]
+
+
+class _MemRLCriticChatClient:
+    def __init__(self, llm: Any, *, max_tokens: int) -> None:
+        self.llm = llm
+        self.max_tokens = int(max_tokens)
+
+    def chat(
+        self,
+        messages: List[Dict[str, str]],
+        *,
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> _CriticChatResponse:
+        kwargs: Dict[str, Any] = {
+            "temperature": 0.0 if temperature is None else temperature,
+            "max_tokens": self.max_tokens if max_tokens is None else max_tokens,
+        }
+        if model and getattr(self.llm, "model", model) != model:
+            logger.debug(
+                "MemRL critic adapter reuses runner model %s instead of requested %s",
+                getattr(self.llm, "model", None),
+                model,
+            )
+        content = self.llm.generate(messages=messages, **kwargs) or ""
+        return _CriticChatResponse(
+            content=content,
+            model=str(model or getattr(self.llm, "model", "")),
+            usage={},
+        )
