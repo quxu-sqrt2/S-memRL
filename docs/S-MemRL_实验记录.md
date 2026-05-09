@@ -1,5 +1,67 @@
 # S-MemRL Experiment Log
 
+## 2026-05-09: Vendored MemRL 5-task scripted ablation retry
+
+Purpose:
+
+- Retry the scripted vendored MemRL ablation after transient `401
+  invalid_api_key` responses from the OpenAI-compatible endpoint.
+- Verify that the new suite runner can execute all three variants and produce
+  aggregate/failure tables automatically.
+
+Environment:
+
+- Runner: WSL Ubuntu-22.04, user `ykz`.
+- Repository path: `/mnt/d/mywork/lwwgroup/S-MemRL`.
+- Python environment: `uv` with `UV_PROJECT_ENVIRONMENT=/home/ykz/.venvs/s-memrl`.
+- Model endpoint: OpenAI-compatible API.
+- Model: `gpt-5`.
+- Output root: `/home/ykz/smemrl-results/memrl_bcb_ablation_5task_retry_20260509`.
+- Tasks: `BigCodeBench/1` through `BigCodeBench/5`.
+- Epochs: `2`.
+- Completion budget: `8192`.
+
+Command:
+
+```bash
+uv run python -m s_memrl.experiments.memrl_bcb_ablation.run \
+  --output /home/ykz/smemrl-results/memrl_bcb_ablation_5task_retry_20260509 \
+  --task-count 5 \
+  --task-offset 1 \
+  --epochs 2 \
+  --max-tokens 8192 \
+  --critic-max-tokens 4096 \
+  --eval-timeout 20 \
+  --untrusted-hard-timeout 40
+```
+
+Result:
+
+| Variant | Epoch 2 pass@1 | Epoch 2 pass | Final failure counts |
+| --- | ---: | ---: | --- |
+| `no_memory` | `0.80` | `4/5` | `{"pass": 4, "wrong_answer": 1}` |
+| `shared_retrieval` | `1.00` | `5/5` | `{"pass": 5}` |
+| `role_retrieval` | `1.00` | `5/5` | `{"pass": 5}` |
+
+Artifacts:
+
+- `summary.md`
+- `summary.json`
+- `aggregate_metrics.csv`
+- `task_failures.csv`
+- Per-variant MemRL run directories under each variant output directory.
+
+Interpretation:
+
+- The `401` issue was not caused by missing environment variables in the
+  runner command; retrying with the same key and model completed successfully.
+- The scripted suite now provides a repeatable small ablation table and
+  per-task failure categories.
+- On this 5-task smoke set, both memory-enabled variants reached `5/5` by
+  epoch 2, while `no_memory` missed `BigCodeBench/5`.
+- This is still a smoke-scale result. The next paper-facing step is a 10-20 task
+  run with the same script and a fixed task split.
+
 ## 2026-05-08: Vendored MemRL social BCB ablation sanity
 
 Purpose:
