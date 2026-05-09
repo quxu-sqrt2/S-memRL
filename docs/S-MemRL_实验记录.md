@@ -1,5 +1,77 @@
 # S-MemRL Experiment Log
 
+## 2026-05-09: BigCodeBench eval dependency fix
+
+Issue:
+
+- The interrupted 20-task run exposed several environment-induced false
+  failures:
+  - `BigCodeBench/9`: `No module named 'matplotlib'`
+  - `BigCodeBench/17`: `No module named 'psutil'`
+  - `BigCodeBench/20`: `No module named 'seaborn'`
+
+Fix:
+
+- Added the observed missing eval dependencies to the project `memrl` extra:
+  `matplotlib`, `psutil`, and `seaborn`.
+- Synced the WSL environment with:
+
+```bash
+UV_PROJECT_ENVIRONMENT=/home/ykz/.venvs/s-memrl \
+uv sync --extra dev --extra memrl
+```
+
+Verification:
+
+- Canonical BigCodeBench solutions now pass for `BigCodeBench/9`,
+  `BigCodeBench/17`, and `BigCodeBench/20` in the WSL environment.
+
+Interpretation:
+
+- The previous 20-task `no_memory` and partial `shared_retrieval` results should
+  be treated as environment-contaminated smoke data, not paper-facing numbers.
+- Future 20-task reruns should use the updated WSL environment before comparing
+  memory variants.
+
+## Current MemRL BCB Ablation Meaning
+
+The current scripted variants mean:
+
+- `no_memory`: multi-agent Planner/Coder/Reviewer rollout inside the MemRL BCB
+  runner, with memory writing still occurring after each epoch, but no memory is
+  retrieved into prompts because `retrieve_k=0`.
+- `shared_retrieval`: one task-level retrieval query is issued before the
+  multi-agent rollout. The same retrieved memory context is injected into all
+  roles. Retrieved memories receive task-level private reward and average
+  social credit.
+- `role_retrieval`: Planner, Coder, and Reviewer each issue a role-specific
+  retrieval query. Each role receives its own retrieved memory context.
+  Retrieved memories receive role-attributed social credit based on the roles
+  that selected them.
+
+Important nuance:
+
+- `shared_retrieval` is currently a shared prompt context over the same global
+  MemRL memory store.
+- `role_retrieval` is not yet three physically separate long-term memory pools.
+  It is role-specific query/context/credit attribution over the same underlying
+  memory store.
+- Private/shared role-scoped memory visibility and promotion rules remain a
+  future S-MemRL mechanism.
+
+Paper-facing hypothesis:
+
+- The baseline claim is not simply "more memory is better." The useful claim is
+  that social/multi-agent memory should improve when retrieval and credit
+  assignment match collaboration structure.
+- `shared_retrieval` tests whether generic runtime memory helps the whole team.
+- `role_retrieval` tests whether role-conditioned memory access and role-level
+  social credit assignment provide cleaner transfer for Planner/Coder/Reviewer
+  collaboration.
+- A stronger future variant will add actual role-private/shared memory
+  visibility. That would turn the current role-conditioned retrieval into a
+  fuller S-MemRL memory architecture.
+
 ## 2026-05-09: Vendored MemRL 5-task scripted ablation retry
 
 Purpose:
