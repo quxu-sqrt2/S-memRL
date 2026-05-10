@@ -319,6 +319,7 @@ Engineering follow-up:
 - Increased default outer LLM/embedding retry attempts and backoff windows for long-running benchmark jobs.
 - Added ablation runner `--continue-on-error` so failed variants write `variant_failure.json` and still appear in the aggregate summary.
 - Added `--skip-existing` for safe reruns that should not overwrite completed variants.
+- Replaced pipe-streamed child logging with file logging plus periodic heartbeat output, avoiding hangs when a completed MemRL child leaves stdout descriptors open during shutdown.
 
 Validated with WSL:
 
@@ -329,3 +330,11 @@ uv run pytest
 ```
 
 Result: `69 passed`.
+
+Follow-up observation from the 20-task robust run:
+
+- Output: `/home/ykz/smemrl-results/memrl_bcb_ablation_20task_robust_20260510_111254`
+- `no_memory` completed before the suite process hung in stdout pipe cleanup.
+- `no_memory` epoch 1: `10/20`, pass@1 `0.50`.
+- `no_memory` epoch 2: `12/20`, pass@1 `0.60`.
+- `shared_retrieval` and `role_retrieval` had not started, so the run can be resumed with `--skip-existing`.

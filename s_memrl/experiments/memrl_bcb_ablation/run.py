@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 
 DEFAULT_VARIANTS = ("no_memory", "shared_retrieval", "role_retrieval")
@@ -60,6 +61,12 @@ def main() -> None:
         action="store_true",
         help="Skip variants that already have a completed MemRL summary.json.",
     )
+    parser.add_argument(
+        "--heartbeat-seconds",
+        type=float,
+        default=60.0,
+        help="Print variant progress heartbeats while child output is written to runner.log.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Write split/config artifacts without launching runs.")
     args = parser.parse_args()
 
@@ -89,6 +96,7 @@ def main() -> None:
         "untrusted_hard_timeout": args.untrusted_hard_timeout,
         "continue_on_error": args.continue_on_error,
         "skip_existing": args.skip_existing,
+        "heartbeat_seconds": args.heartbeat_seconds,
     }
     (output_dir / "run_plan.json").write_text(json.dumps(run_plan, indent=2), encoding="utf-8")
 
@@ -113,6 +121,7 @@ def main() -> None:
                 eval_timeout=args.eval_timeout,
                 untrusted_hard_timeout=args.untrusted_hard_timeout,
                 skip_existing=args.skip_existing,
+                heartbeat_seconds=args.heartbeat_seconds,
             )
         except subprocess.CalledProcessError as exc:
             if not args.continue_on_error:
@@ -183,6 +192,7 @@ def run_variant(
     eval_timeout: float,
     untrusted_hard_timeout: float,
     skip_existing: bool,
+    heartbeat_seconds: float,
 ) -> None:
     variant_output = output_dir / spec.name
     variant_output.mkdir(parents=True, exist_ok=True)
@@ -230,22 +240,49 @@ def run_variant(
     with log_path.open("w", encoding="utf-8") as log_file:
         log_file.write("$ " + " ".join(command) + "\n\n")
         log_file.flush()
+        print(f"[{spec.name}] Started. Log: {log_path}")
+        started_at = time.monotonic()
+        last_heartbeat = started_at
         process = subprocess.Popen(
             command,
             cwd=repo_root,
             env=env,
-            stdout=subprocess.PIPE,
+            stdout=log_file,
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
         )
-        assert process.stdout is not None
-        for line in process.stdout:
-            print(f"[{spec.name}] {line}", end="")
-            log_file.write(line)
-        return_code = process.wait()
+        while True:
+            return_code = process.poll()
+            now = time.monotonic()
+            if return_code is not None:
+                break
+            if heartbeat_seconds > 0 and now - last_heartbeat >= heartbeat_seconds:
+                elapsed = int(now - started_at)
+                last_line = tail_last_nonempty_line(log_path)
+                suffix = f" Last log: {last_line}" if last_line else ""
+                print(f"[{spec.name}] Still running after {elapsed}s.{suffix}")
+                last_heartbeat = now
+            time.sleep(min(max(heartbeat_seconds, 1.0), 5.0))
+        elapsed = int(time.monotonic() - started_at)
+        print(f"[{spec.name}] Finished with exit code {return_code} after {elapsed}s.")
     if return_code != 0:
         raise subprocess.CalledProcessError(return_code, command)
+
+
+def tail_last_nonempty_line(path: Path, *, max_bytes: int = 8192) -> str:
+    if not path.exists():
+        return ""
+    with path.open("rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(max(0, size - max_bytes))
+        data = f.read().decode("utf-8", errors="replace")
+    for line in reversed(data.splitlines()):
+        line = line.strip()
+        if line:
+            return line[-500:]
+    return ""
 
 
 def has_completed_run(variant_output: Path) -> bool:
