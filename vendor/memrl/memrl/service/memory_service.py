@@ -276,6 +276,59 @@ def _dual_q_utility(md: Dict[str, Any], *, q_value: float, rl_config: Any) -> fl
     return ((1.0 - social_lambda) * q_private) + (social_lambda * q_social)
 
 
+def _normalize_s_memrl_role(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    aliases = {
+        "plan": "planner",
+        "planning": "planner",
+        "planner": "planner",
+        "code": "coder",
+        "coding": "coder",
+        "implementation": "coder",
+        "coder": "coder",
+        "review": "reviewer",
+        "reviewing": "reviewer",
+        "reviewer": "reviewer",
+        "global": "global",
+        "shared": "global",
+    }
+    return aliases.get(text, text)
+
+
+def _s_memrl_visibility(meta: Any) -> tuple[str, str]:
+    md = _meta_to_dict(meta)
+    tier = str(
+        md.get("s_memrl_memory_tier")
+        or md.get("s_memrl_tier")
+        or md.get("tier")
+        or "shared"
+    ).strip().lower()
+    owner_role = _normalize_s_memrl_role(
+        md.get("s_memrl_owner_role")
+        or md.get("owner_role")
+        or md.get("role")
+        or "global"
+    )
+    if tier not in {"private", "shared"}:
+        tier = "shared"
+    return tier, owner_role
+
+
+def _s_memrl_visible_to_role(meta: Any, role: Optional[str]) -> bool:
+    """Role-private memory visibility for S-MemRL retrieval.
+
+    Legacy memories without explicit S-MemRL visibility metadata are treated as
+    shared. Shared retrieval passes role=None and therefore sees only shared
+    memory. Role retrieval passes planner/coder/reviewer and can additionally
+    see that role's private memory.
+    """
+    tier, owner_role = _s_memrl_visibility(meta)
+    if tier == "shared":
+        return True
+    requested_role = _normalize_s_memrl_role(role)
+    return bool(requested_role) and owner_role == requested_role
+
+
 class MemoryService:
     """
     Core memory service implementing the Memp procedural memory algorithms.
@@ -977,6 +1030,32 @@ class MemoryService:
             new_meta["last_social_reward"] = float(social_reward)
             result["q_social"] = float(new_social)
 
+            tier, owner_role = _s_memrl_visibility(new_meta)
+            promote_threshold = _coerce_float(
+                getattr(self.rl_config, "social_promote_threshold", 0.75), 0.75
+            )
+            promote_min_visits = int(
+                _coerce_float(getattr(self.rl_config, "social_promote_min_visits", 3), 3)
+            )
+            demote_threshold = _coerce_float(
+                getattr(self.rl_config, "social_demote_threshold", -0.4), -0.4
+            )
+            visits = int(new_meta.get("q_social_visits", 0) or 0)
+            if tier == "private" and visits >= promote_min_visits and new_social >= promote_threshold:
+                new_meta["s_memrl_memory_tier"] = "shared"
+                new_meta["s_memrl_promotion_reason"] = "q_social_threshold"
+                new_meta["s_memrl_promoted_at"] = now
+                result["s_memrl_promoted"] = 1.0
+            elif (
+                tier == "shared"
+                and owner_role not in {"", "global"}
+                and new_social <= demote_threshold
+            ):
+                new_meta["s_memrl_memory_tier"] = "private"
+                new_meta["s_memrl_demotion_reason"] = "q_social_threshold"
+                new_meta["s_memrl_demoted_at"] = now
+                result["s_memrl_demoted"] = 1.0
+
         if not result:
             return {}
 
@@ -1409,6 +1488,7 @@ class MemoryService:
         task_description: str,
         k: int = 5,
         threshold: float = 0.0,
+        role: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Unified retrieval using similarity-Q hybrid weighting.
@@ -1465,8 +1545,13 @@ class MemoryService:
                     sim_list.append((q, sim))
             sim_list.sort(key=lambda x: x[1], reverse=True)
 
+            requested_k = int(k) if k is not None else int(getattr(self.rl_config, "topk", 5))
             if k is not None:
-                sim_list = sim_list[:k]
+                # Role-private filtering happens after loading metadata. Broaden
+                # the pre-filter candidate query window so invisible private
+                # memories for other roles do not starve the requested role.
+                prefilter_k = max(requested_k * 10, requested_k + 10)
+                sim_list = sim_list[:prefilter_k]
             if not sim_list:
                 return {"actions": [], "selected": [], "candidates": [], "simmax": 0.0}
 
@@ -1489,6 +1574,8 @@ class MemoryService:
 
                         if mem_obj is not None:
                             md = getattr(mem_obj, "metadata", {})
+                            if not _s_memrl_visible_to_role(md, role):
+                                continue
                             content = None
                             try:
                                 if hasattr(md, "model_extra"):
@@ -1505,6 +1592,11 @@ class MemoryService:
                                     "similarity": float(sim),
                                     "metadata": md,
                                     "memory_item": mem_obj,
+                                    "s_memrl_visibility": {
+                                        "tier": _s_memrl_visibility(md)[0],
+                                        "owner_role": _s_memrl_visibility(md)[1],
+                                        "requested_role": _normalize_s_memrl_role(role),
+                                    },
                                 }
                             )
                     except Exception:
@@ -1623,7 +1715,7 @@ class MemoryService:
             enriched_sorted = sorted(enriched, key=lambda x: x["score"], reverse=True)
 
             # -------- epsilon-greedy sampling --------
-            topk = min(self.rl_config.topk, len(enriched_sorted))
+            topk = min(requested_k, self.rl_config.topk, len(enriched_sorted))
             if not getattr(self, "dedup_by_task_id", False):
                 if random.random() < self.rl_config.epsilon:
                     selected = random.sample(enriched_sorted, topk)
@@ -1655,6 +1747,7 @@ class MemoryService:
                 "selected": selected,
                 "candidates": enriched_sorted,
                 "simmax": simmax,
+                "role_filter": _normalize_s_memrl_role(role),
             }, sim_list
 
         except Exception as e:
@@ -1708,6 +1801,7 @@ class MemoryService:
             td_list = []
             traj_list = []
             succ_list = []
+            retrieved_queries_payload = []
             retrieved_ids_payload = []
             metadata_list = []
 
@@ -1715,8 +1809,10 @@ class MemoryService:
                 td = task_descriptions[i]
                 traj = trajectories[i]
                 succ = successes[i]
+                retrieved_qs = retrieved_memory_queries[i]
                 retrieved_ids = retrieved_memory_ids_list[i]
                 meta = dict(metadatas[i] or {})
+                role_private_memories = meta.pop("s_memrl_role_memories", []) or []
 
                 # 记录本次检索到的记忆，以便成功样本也能追溯引用链路
                 if retrieved_ids:
@@ -1778,8 +1874,62 @@ class MemoryService:
                 td_list.append(td[:4096])  # Truncate to avoid excessive length)
                 traj_list.append(traj)
                 succ_list.append(succ)
+                retrieved_queries_payload.append(retrieved_qs)
                 retrieved_ids_payload.append(retrieved_ids)
                 metadata_list.append(meta)
+
+                if isinstance(role_private_memories, list):
+                    for role_memory in role_private_memories:
+                        if not isinstance(role_memory, dict):
+                            continue
+                        owner_role = _normalize_s_memrl_role(
+                            role_memory.get("owner_role")
+                            or role_memory.get("agent_id")
+                            or role_memory.get("role")
+                        )
+                        if not owner_role or owner_role == "global":
+                            continue
+                        role_traj = str(role_memory.get("trajectory") or "").strip()
+                        if not role_traj:
+                            continue
+                        role_label = str(role_memory.get("role") or owner_role).strip()
+                        role_td = "\n\n".join(
+                            [
+                                str(td),
+                                "[S-MemRL ROLE PRIVATE MEMORY KEY]",
+                                f"Owner role: {role_label}",
+                                f"Agent id: {owner_role}",
+                            ]
+                        )
+                        role_meta = dict(meta)
+                        role_meta.update(
+                            {
+                                "s_memrl_memory_schema": "s_memrl.memory_visibility.v1",
+                                "s_memrl_memory_tier": "private",
+                                "s_memrl_owner_role": owner_role,
+                                "s_memrl_parent_task_id": role_memory.get("task_id") or meta.get("task_id"),
+                                "s_memrl_agent_id": role_memory.get("agent_id") or owner_role,
+                                "s_memrl_role": role_label,
+                                "s_memrl_phase": role_memory.get("phase"),
+                                "source_detail": "role_private_memory",
+                                "q_private": _coerce_float(
+                                    role_memory.get("q_private", meta.get("q_private", default_q)),
+                                    _coerce_float(meta.get("q_private"), default_q),
+                                ),
+                                "q_social": _coerce_float(
+                                    role_memory.get("q_social", meta.get("q_social", 0.0)),
+                                    _coerce_float(meta.get("q_social"), 0.0),
+                                ),
+                                "q_private_visits": 0,
+                                "q_social_visits": 0,
+                            }
+                        )
+                        td_list.append(role_td[:4096])
+                        traj_list.append(role_traj)
+                        succ_list.append(succ)
+                        retrieved_queries_payload.append(None)
+                        retrieved_ids_payload.append([])
+                        metadata_list.append(role_meta)
 
             results = self.update_memories(
                 task_descriptions=td_list,
@@ -1789,7 +1939,7 @@ class MemoryService:
                 metadatas=metadata_list,
             )
 
-            for i, task_description in enumerate(task_descriptions):
+            for i, task_description in enumerate(td_list):
                 if i < len(results):
                     recorded_task, mem_id = results[i]
                     if recorded_task != task_description:
@@ -1801,7 +1951,7 @@ class MemoryService:
                     logger.warning(f"No result found for task {task_description}")
                     mem_id = None
 
-                retrieved_qs = retrieved_memory_queries[i]
+                retrieved_qs = retrieved_queries_payload[i]
                 matched_query = None
                 best_score = -1.0
                 if retrieved_qs:

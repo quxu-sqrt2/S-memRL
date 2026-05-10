@@ -206,6 +206,31 @@ confirmed the new path:
 - The retrieved memory was updated with
   `q_axes_update_source=s_memrl_social_bcb_role_task`.
 
+## Next-Stage Role-Private Memory
+
+The S-MemRL runner now writes explicit memory visibility metadata:
+
+- Task-level memories are marked as `s_memrl_memory_tier=shared` and
+  `s_memrl_owner_role=global`.
+- Each evaluated multi-agent trace also emits Planner/Coder/Reviewer
+  role-private memory payloads through `s_memrl_role_memories`.
+- `MemoryService.add_memories()` expands those payloads into additional
+  private memory items with `s_memrl_memory_tier=private` and owner roles
+  `planner`, `coder`, or `reviewer`.
+- Role retrieval passes the requested role to `retrieve_query()`, so a role sees
+  shared/global memory plus its own private memory. Shared retrieval passes no
+  role and therefore does not see role-private memories.
+- Retrieval broadens the pre-filter similarity window before applying role
+  visibility, so another role's private memory cannot starve the requested role
+  when `retrieve_k` is small.
+- Dual-Q updates can promote private memories to shared when `q_social` stays
+  high after enough visits, or demote non-global shared memories when social
+  utility drops below the demotion threshold.
+
+This is the first implementation of the role-private/shared memory boundary. It
+still keeps the existing global task memory for MemRL compatibility and for
+shared-retrieval baselines.
+
 WSL output behavior:
 
 - If `run_social_bcb.py` is launched from a Windows-mounted repo path such as

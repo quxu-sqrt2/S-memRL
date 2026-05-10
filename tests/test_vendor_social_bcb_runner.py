@@ -21,7 +21,7 @@ from memrl.run.social_bcb_runner import (
     SocialBCBRunner,
     extract_social_trace_payload,
 )
-from memrl.service.memory_service import _dual_q_utility
+from memrl.service.memory_service import _dual_q_utility, _s_memrl_visible_to_role
 from run.run_social_bcb import resolve_output_root, resolve_runtime_root
 
 
@@ -72,7 +72,11 @@ class _FakeDualQMemory:
 
 
 class _FakeRoleRetrievalMemory:
-    def retrieve_query(self, query, k, threshold):  # noqa: ANN001
+    def __init__(self):
+        self.roles = []
+
+    def retrieve_query(self, query, k, threshold, role=None):  # noqa: ANN001
+        self.roles.append(role)
         if "Role: Planner" in query:
             mem_id = "P1"
             content = "planner should preserve signature and edge cases"
@@ -134,11 +138,12 @@ def test_social_bcb_runner_returns_final_code_block_first(tmp_path: Path):
 
 def test_social_bcb_uses_role_specific_retrieval_contexts(tmp_path: Path):
     llm = _CapturingFakeLLM()
+    memory = _FakeRoleRetrievalMemory()
     runner = SocialBCBRunner(
         root=VENDORED_MEMRL,
         selection=BCBSelection(),
         llm=llm,
-        memory_service=_FakeRoleRetrievalMemory(),
+        memory_service=memory,
         output_dir=str(tmp_path),
         model_name="fake",
         retrieve_k=1,
@@ -155,6 +160,7 @@ def test_social_bcb_uses_role_specific_retrieval_contexts(tmp_path: Path):
 
     assert retrieval["selected_ids"] == ["P1", "C1", "R1"]
     assert retrieval["retrieval_trace"]["mode"] == "role_retrieve_query"
+    assert memory.roles == ["planner", "coder", "reviewer"]
     assert trace["role_retrieval"]["planner"]["selected_ids"] == ["P1"]
     assert trace["agents"][1]["retrieval"]["selected_ids"] == ["C1"]
     assert "Role-specific memory for Planner" in llm.system_messages[0]
@@ -196,6 +202,12 @@ def test_social_bcb_hook_logs_social_credit(tmp_path: Path):
     assert extra["metadata"]["q_axes_version"] == "s_memrl.dual_q.v1"
     assert extra["metadata"]["q_private"] == 1.0
     assert extra["metadata"]["q_social"] == pytest.approx(0.4)
+    assert extra["metadata"]["s_memrl_memory_tier"] == "shared"
+    assert extra["metadata"]["s_memrl_owner_role"] == "global"
+    role_memories = extra["metadata"]["s_memrl_role_memories"]
+    assert [item["owner_role"] for item in role_memories] == ["planner", "coder", "reviewer"]
+    assert role_memories[0]["q_social"] == pytest.approx(0.2)
+    assert "Role output:" in role_memories[1]["trajectory"]
     assert extra["sample"]["dual_q_updates"]["M1"]["q_social"] == pytest.approx(0.4)
     assert len(memory.calls) == 1
     assert memory.calls[0]["retrieved_ids"] == ["M1"]
@@ -316,6 +328,26 @@ def test_dual_q_utility_preserves_q_value_when_disabled():
         q_value=-0.5,
         rl_config=Cfg(),
     ) == pytest.approx(-0.5)
+
+
+def test_s_memrl_role_private_visibility_filter():
+    assert _s_memrl_visible_to_role({}, None) is True
+    assert _s_memrl_visible_to_role(
+        {"s_memrl_memory_tier": "shared", "s_memrl_owner_role": "planner"},
+        None,
+    ) is True
+    assert _s_memrl_visible_to_role(
+        {"s_memrl_memory_tier": "private", "s_memrl_owner_role": "planner"},
+        "planner",
+    ) is True
+    assert _s_memrl_visible_to_role(
+        {"s_memrl_memory_tier": "private", "s_memrl_owner_role": "planner"},
+        "coder",
+    ) is False
+    assert _s_memrl_visible_to_role(
+        {"s_memrl_memory_tier": "private", "s_memrl_owner_role": "planner"},
+        None,
+    ) is False
 
 
 def test_social_bcb_default_output_uses_native_wsl_home(monkeypatch):

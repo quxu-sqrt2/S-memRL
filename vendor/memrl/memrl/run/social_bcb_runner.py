@@ -144,7 +144,15 @@ class SocialBCBRunner(BCBRunner):
             role_topk = None
             role_simmax = 0.0
             try:
-                ret = self.mem.retrieve_query(role_query, k=self.retrieve_k, threshold=threshold)
+                try:
+                    ret = self.mem.retrieve_query(
+                        role_query,
+                        k=self.retrieve_k,
+                        threshold=threshold,
+                        role=agent_id,
+                    )
+                except TypeError:
+                    ret = self.mem.retrieve_query(role_query, k=self.retrieve_k, threshold=threshold)
                 if isinstance(ret, tuple):
                     ret_result, role_topk = ret
                 else:
@@ -187,6 +195,7 @@ class SocialBCBRunner(BCBRunner):
                 "selected_ids": role_ids,
                 "retrieved_count": len(role_ids),
                 "simmax": role_simmax,
+                "visibility_scope": "private_plus_shared",
             }
             self._active_role_retrievals[agent_id] = role_record
             role_traces.append(role_record)
@@ -491,6 +500,15 @@ class SocialBCBRunner(BCBRunner):
                 "q_private_source": "bigcodebench_pass_fail",
                 "q_social_source": "llm_mca_trace_critic",
                 "role_retrieval": trace.get("role_retrieval", {}),
+                "s_memrl_memory_schema": "s_memrl.memory_visibility.v1",
+                "s_memrl_memory_tier": "shared",
+                "s_memrl_owner_role": "global",
+                "s_memrl_role_memories": _role_private_memories_from_trace(
+                    task_id=task_id,
+                    trace=trace,
+                    social_rewards=social_rewards,
+                    private_reward=private_reward,
+                ),
             },
             "logs": {"social_credit": record},
         }
@@ -660,6 +678,51 @@ def _role_memory_social_rewards(
                 continue
             memory_rewards.setdefault(str(mem_id), []).append(float(social_rewards[agent_id]))
     return memory_rewards
+
+
+def _role_private_memories_from_trace(
+    *,
+    task_id: str,
+    trace: Dict[str, Any],
+    social_rewards: Dict[str, float],
+    private_reward: float,
+) -> List[Dict[str, Any]]:
+    agents = trace.get("agents", [])
+    if not isinstance(agents, list):
+        return []
+    role_memories: List[Dict[str, Any]] = []
+    for agent in agents:
+        if not isinstance(agent, dict):
+            continue
+        agent_id = str(agent.get("agent_id") or "").strip().lower()
+        role = str(agent.get("role") or agent_id or "").strip()
+        output = str(agent.get("output") or "").strip()
+        if agent_id not in ROLE_RETRIEVAL_SPECS or not output:
+            continue
+        role_memories.append(
+            {
+                "agent_id": agent_id,
+                "owner_role": agent_id,
+                "role": role,
+                "task_id": task_id,
+                "phase": agent.get("phase"),
+                "trajectory": "\n\n".join(
+                    [
+                        f"[S-MemRL ROLE PRIVATE MEMORY]",
+                        f"Task: {task_id}",
+                        f"Owner role: {role}",
+                        f"Agent phase: {agent.get('phase')}",
+                        f"Social reward: {float(social_rewards.get(agent_id, 0.0)):.4f}",
+                        "",
+                        "Role output:",
+                        output,
+                    ]
+                ),
+                "q_private": float(private_reward),
+                "q_social": float(social_rewards.get(agent_id, 0.0)),
+            }
+        )
+    return role_memories
 
 
 @dataclass(frozen=True)
