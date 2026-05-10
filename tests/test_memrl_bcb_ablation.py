@@ -151,3 +151,25 @@ def test_summarize_suite_reads_memrl_social_outputs(tmp_path: Path):
     task_failures = (tmp_path / "task_failures.csv").read_text(encoding="utf-8")
     assert "role_retrieve_query" in task_failures
     assert "timeout" in task_failures
+
+
+def test_summarize_suite_records_failed_variant(tmp_path: Path):
+    failed_dir = tmp_path / "no_memory"
+    failed_dir.mkdir()
+    (failed_dir / "variant_failure.json").write_text(
+        json.dumps(
+            {
+                "variant": "no_memory",
+                "return_code": 1,
+                "runner_log": str(failed_dir / "runner.log"),
+                "log_tail": "openai.APITimeoutError: Request timed out.",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = summarize_suite(tmp_path, variants=("no_memory",))
+
+    assert summary["variants"][0]["epochs"] == 0
+    assert "variant_failed" in summary["variants"][0]["final_failure_counts"]
+    assert (tmp_path / "summary.md").exists()

@@ -303,3 +303,29 @@ Immediate next steps:
 - Run matching `no_memory` and `private_only` 50-task baselines with `S_MEMRL_MAX_TOKENS=8192`.
 - Add per-task failure categorization from stderr and generated code.
 - Add post-episode successful-solution memory creation, not only Q updates to static seed memories.
+
+## 2026-05-10 MemRL API robustness patch
+
+The 20-task three-variant MemRL ablation encountered provider-side API instability:
+
+- `openai.APITimeoutError`
+- `openai.APIConnectionError`
+- SSL EOF / handshake timeout errors
+- tenacity retry exhaustion during core generation and social critic calls
+
+Engineering follow-up:
+
+- Added configurable OpenAI-compatible client timeout and SDK retry count for LLM and embedding providers.
+- Increased default outer LLM/embedding retry attempts and backoff windows for long-running benchmark jobs.
+- Added ablation runner `--continue-on-error` so failed variants write `variant_failure.json` and still appear in the aggregate summary.
+- Added `--skip-existing` for safe reruns that should not overwrite completed variants.
+
+Validated with WSL:
+
+```bash
+PYTHONPATH=/mnt/d/mywork/lwwgroup/S-MemRL/vendor/memrl \
+UV_PROJECT_ENVIRONMENT=/home/ykz/.venvs/s-memrl \
+uv run pytest
+```
+
+Result: `69 passed`.

@@ -7,6 +7,7 @@ for various embedding services including OpenAI, local models, etc.
 
 from typing import List, Optional, Any, Dict
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -25,6 +26,20 @@ except Exception:
         return None
 
 from .base import BaseEmbedder, EmbedderError
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
 
 
 class OpenAIEmbedder(BaseEmbedder):
@@ -67,7 +82,11 @@ class OpenAIEmbedder(BaseEmbedder):
         self._token_log_path = self._resolve_token_log_path(token_log_path, token_log_dir)
 
         # Initialize OpenAI client
-        client_kwargs = {"api_key": api_key}
+        client_kwargs = {
+            "api_key": api_key,
+            "timeout": _env_float("S_MEMRL_OPENAI_TIMEOUT", 180.0),
+            "max_retries": _env_int("S_MEMRL_OPENAI_SDK_MAX_RETRIES", 2),
+        }
         if base_url:
             client_kwargs["base_url"] = base_url
             
@@ -156,8 +175,12 @@ class OpenAIEmbedder(BaseEmbedder):
                 f.write(text + "\n")
     
     @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=4, max=10)
+        stop=stop_after_attempt(_env_int("S_MEMRL_EMBEDDING_ATTEMPTS", 6)),
+        wait=wait_exponential(
+            multiplier=_env_float("S_MEMRL_EMBEDDING_BACKOFF_MULTIPLIER", 1.0),
+            min=_env_float("S_MEMRL_EMBEDDING_BACKOFF_MIN", 5.0),
+            max=_env_float("S_MEMRL_EMBEDDING_BACKOFF_MAX", 60.0),
+        )
     )
     def embed(self, texts: List[str]) -> List[List[float]]:
         """

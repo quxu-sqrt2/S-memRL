@@ -8,6 +8,7 @@ for OpenAI and OpenAI-compatible services.
 import json
 import re
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -29,6 +30,20 @@ except Exception:  # fallback if tenacity is unavailable
 import logging
 
 from .base import BaseLLM, LLMError
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
 
 
 class OpenAILLM(BaseLLM):
@@ -75,7 +90,11 @@ class OpenAILLM(BaseLLM):
         self._token_log_path = self._resolve_token_log_path(token_log_path, token_log_dir)
 
         # Initialize OpenAI client
-        client_kwargs = {"api_key": api_key}
+        client_kwargs = {
+            "api_key": api_key,
+            "timeout": _env_float("S_MEMRL_OPENAI_TIMEOUT", 180.0),
+            "max_retries": _env_int("S_MEMRL_OPENAI_SDK_MAX_RETRIES", 2),
+        }
         if base_url:
             client_kwargs["base_url"] = base_url
             
@@ -186,8 +205,12 @@ class OpenAILLM(BaseLLM):
                 f.write(text + "\n")
     
     @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=4, max=10),
+        stop=stop_after_attempt(_env_int("S_MEMRL_LLM_ATTEMPTS", 6)),
+        wait=wait_exponential(
+            multiplier=_env_float("S_MEMRL_LLM_BACKOFF_MULTIPLIER", 1.0),
+            min=_env_float("S_MEMRL_LLM_BACKOFF_MIN", 5.0),
+            max=_env_float("S_MEMRL_LLM_BACKOFF_MAX", 60.0),
+        ),
         retry=retry_if_exception_type(Exception)
     )
     def generate(self, messages: List[Dict[str, str]], **kwargs: Any) -> str:
@@ -298,8 +321,12 @@ class OpenAILLM(BaseLLM):
             raise LLMError(f"Failed to generate response: {e}") from e
     
     @retry(
-        stop=stop_after_attempt(2),
-        wait=wait_exponential(multiplier=1, min=2, max=5)
+        stop=stop_after_attempt(_env_int("S_MEMRL_LLM_KEYWORD_ATTEMPTS", 4)),
+        wait=wait_exponential(
+            multiplier=_env_float("S_MEMRL_LLM_BACKOFF_MULTIPLIER", 1.0),
+            min=_env_float("S_MEMRL_LLM_BACKOFF_MIN", 5.0),
+            max=_env_float("S_MEMRL_LLM_BACKOFF_MAX", 60.0),
+        )
     )
     def extract_keywords(self, text: str, max_keywords: int = 8) -> List[str]:
         """

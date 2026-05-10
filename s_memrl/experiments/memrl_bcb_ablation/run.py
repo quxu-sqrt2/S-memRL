@@ -50,6 +50,16 @@ def main() -> None:
     parser.add_argument("--critic-max-tokens", type=int, default=4096)
     parser.add_argument("--eval-timeout", type=float, default=20.0)
     parser.add_argument("--untrusted-hard-timeout", type=float, default=40.0)
+    parser.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help="Record a failed variant and continue with the remaining variants.",
+    )
+    parser.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="Skip variants that already have a completed MemRL summary.json.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Write split/config artifacts without launching runs.")
     args = parser.parse_args()
 
@@ -77,6 +87,8 @@ def main() -> None:
         "critic_max_tokens": args.critic_max_tokens,
         "eval_timeout": args.eval_timeout,
         "untrusted_hard_timeout": args.untrusted_hard_timeout,
+        "continue_on_error": args.continue_on_error,
+        "skip_existing": args.skip_existing,
     }
     (output_dir / "run_plan.json").write_text(json.dumps(run_plan, indent=2), encoding="utf-8")
 
@@ -86,20 +98,26 @@ def main() -> None:
 
     for variant in args.variants:
         spec = VARIANT_SPECS[variant]
-        run_variant(
-            repo_root=repo_root,
-            output_dir=output_dir,
-            config_path=repo_root / args.config,
-            data_path=repo_root / args.data_path,
-            split_file=split_file,
-            spec=spec,
-            epochs=args.epochs,
-            model=args.model,
-            max_tokens=args.max_tokens,
-            critic_max_tokens=args.critic_max_tokens,
-            eval_timeout=args.eval_timeout,
-            untrusted_hard_timeout=args.untrusted_hard_timeout,
-        )
+        try:
+            run_variant(
+                repo_root=repo_root,
+                output_dir=output_dir,
+                config_path=repo_root / args.config,
+                data_path=repo_root / args.data_path,
+                split_file=split_file,
+                spec=spec,
+                epochs=args.epochs,
+                model=args.model,
+                max_tokens=args.max_tokens,
+                critic_max_tokens=args.critic_max_tokens,
+                eval_timeout=args.eval_timeout,
+                untrusted_hard_timeout=args.untrusted_hard_timeout,
+                skip_existing=args.skip_existing,
+            )
+        except subprocess.CalledProcessError as exc:
+            if not args.continue_on_error:
+                raise
+            record_variant_failure(output_dir / spec.name, spec.name, exc.returncode, exc.cmd)
 
     summary = summarize_suite(output_dir, variants=args.variants)
     print(json.dumps(summary, indent=2, sort_keys=True))
@@ -164,10 +182,14 @@ def run_variant(
     critic_max_tokens: int,
     eval_timeout: float,
     untrusted_hard_timeout: float,
+    skip_existing: bool,
 ) -> None:
     variant_output = output_dir / spec.name
     variant_output.mkdir(parents=True, exist_ok=True)
     log_path = variant_output / "runner.log"
+    if skip_existing and has_completed_run(variant_output):
+        print(f"[{spec.name}] Existing completed run found; skipping.")
+        return
     command = [
         sys.executable,
         "vendor/memrl/run/run_social_bcb.py",
@@ -226,11 +248,51 @@ def run_variant(
         raise subprocess.CalledProcessError(return_code, command)
 
 
+def has_completed_run(variant_output: Path) -> bool:
+    try:
+        latest_run_dir(variant_output)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def record_variant_failure(
+    variant_output: Path,
+    variant: str,
+    return_code: int,
+    command: list[str],
+) -> None:
+    log_path = variant_output / "runner.log"
+    failure_path = variant_output / "variant_failure.json"
+    log_tail = ""
+    if log_path.exists():
+        log_tail = "\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-120:])
+    failure_path.write_text(
+        json.dumps(
+            {
+                "variant": variant,
+                "return_code": return_code,
+                "command": command,
+                "runner_log": str(log_path),
+                "log_tail": log_tail,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+
 def summarize_suite(output_dir: Path, *, variants: Iterable[str]) -> dict[str, Any]:
     task_rows: list[dict[str, Any]] = []
     variant_rows: list[dict[str, Any]] = []
     for variant in variants:
-        run_dir = latest_run_dir(output_dir / variant)
+        variant_output = output_dir / variant
+        try:
+            run_dir = latest_run_dir(variant_output)
+        except FileNotFoundError:
+            variant_summary = summarize_failed_variant(variant, variant_output)
+            variant_rows.append(variant_summary)
+            continue
         variant_summary, variant_task_rows = summarize_run(variant=variant, run_dir=run_dir)
         variant_rows.append(variant_summary)
         task_rows.extend(variant_task_rows)
@@ -245,6 +307,25 @@ def summarize_suite(output_dir: Path, *, variants: Iterable[str]) -> dict[str, A
     (output_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     (output_dir / "summary.md").write_text(summary_markdown(summary, task_rows), encoding="utf-8")
     return summary
+
+
+def summarize_failed_variant(variant: str, variant_output: Path) -> dict[str, Any]:
+    failure_path = variant_output / "variant_failure.json"
+    failure_payload: dict[str, Any] = {}
+    if failure_path.exists():
+        failure_payload = json.loads(failure_path.read_text(encoding="utf-8"))
+    return {
+        "variant": variant,
+        "run_dir": "",
+        "epochs": 0,
+        "final_total": None,
+        "final_pass": None,
+        "final_pass_at_1": None,
+        "final_failure_counts": json.dumps(
+            {"variant_failed": 1, "return_code": failure_payload.get("return_code")},
+            sort_keys=True,
+        ),
+    }
 
 
 def latest_run_dir(variant_output: Path) -> Path:
@@ -402,12 +483,13 @@ def summary_markdown(summary: dict[str, Any], task_rows: list[dict[str, str]]) -
     lines.append("")
     lines.append("| Variant | Task | Status | Category | Retrieval | Selected | Avg social |")
     lines.append("| --- | --- | --- | --- | --- | ---: | ---: |")
-    max_epoch_by_variant = {
-        row["variant"]: max(int(item["epoch"]) for item in task_rows if item["variant"] == row["variant"])
-        for row in summary["variants"]
-    }
+    max_epoch_by_variant: dict[str, int] = {}
+    for row in summary["variants"]:
+        epochs = [int(item["epoch"]) for item in task_rows if item["variant"] == row["variant"]]
+        if epochs:
+            max_epoch_by_variant[row["variant"]] = max(epochs)
     for row in task_rows:
-        if int(row["epoch"]) != max_epoch_by_variant[row["variant"]]:
+        if int(row["epoch"]) != max_epoch_by_variant.get(row["variant"]):
             continue
         lines.append(
             "| {variant} | {task_id} | {status} | {category} | {retrieval} | {selected} | {avg_social} |".format(
