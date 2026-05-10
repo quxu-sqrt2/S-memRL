@@ -338,3 +338,39 @@ Follow-up observation from the 20-task robust run:
 - `no_memory` epoch 1: `10/20`, pass@1 `0.50`.
 - `no_memory` epoch 2: `12/20`, pass@1 `0.60`.
 - `shared_retrieval` and `role_retrieval` had not started, so the run can be resumed with `--skip-existing`.
+
+## 2026-05-10 MemRL 20-task robust ablation completed
+
+Output:
+
+- `/home/ykz/smemrl-results/memrl_bcb_ablation_20task_robust_20260510_111254`
+
+Final aggregate:
+
+| Variant | Epoch 1 pass@1 | Epoch 2 pass@1 | Final pass | Final failures |
+| --- | ---: | ---: | ---: | --- |
+| `no_memory` | `0.50` | `0.60` | `12/20` | `8 wrong_answer` |
+| `shared_retrieval` | `0.55` | `0.60` | `12/20` | `8 wrong_answer` |
+| `role_retrieval` | `0.60` | `0.60` | `12/20` | `8 wrong_answer` |
+
+Run health:
+
+- No final evaluation timeout, dependency error, 401, 429, `APITimeoutError`, `APIConnectionError`, or `RetryError` was observed in the completed runs.
+- `no_memory` used `retrieve_k=0`; it still writes memory snapshots, but selected/injected memory count and Q-update count are `0`.
+- `shared_retrieval` used task-level retrieval in epoch 2: `20` retrieved, `20` selected, `20` dual-Q updates.
+- `role_retrieval` used Planner/Coder/Reviewer role-specific retrieval traces in epoch 2: `20` retrieved, `20` selected, `20` dual-Q updates.
+- Role traces include role-specific queries for `planner`, `coder`, and `reviewer`; the final selected memory is still a unified task-level selected memory for Q update.
+
+Interpretation:
+
+- The run validates the end-to-end MemRL-based S-MemRL pipeline on real BigCodeBench tasks.
+- The final pass set is identical across all three variants: tasks `1-5`, `9`, `11`, `14`, `16`, and `18-20` pass; tasks `6-8`, `10`, `12-13`, `15`, and `17` fail.
+- This means the current memory mechanisms are active and instrumented, but this 20-task sample does not show a measurable final accuracy gain from shared or role retrieval.
+- The run should be treated as a pipeline sanity/diagnostic result, not as paper evidence that S-MemRL improves BigCodeBench accuracy.
+
+Immediate next experimental implications:
+
+- Increase task count and/or use multiple random splits to reduce small-sample noise.
+- Compare final accuracy and per-task transitions across epochs, not only final pass@1.
+- Inspect retrieved memory content for failed tasks to determine whether the memory is too generic, too same-task-specific, or simply not influential enough in the prompts.
+- Consider stronger memory intervention: higher `retrieve_k`, role-private memory pools, reviewer repair loops, or train/test transfer splits after the pipeline is stable.
