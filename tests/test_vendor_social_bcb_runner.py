@@ -30,10 +30,12 @@ class _FakeLLM:
         system = messages[0]["content"]
         if "You are the Planner" in system:
             return "- preserve the signature\n- return one"
+        if "Coder Repair agent" in system:
+            return "```python\ndef task_func():\n    return 1\n```"
         if "You are the Coder" in system:
             return "```python\ndef task_func():\n    return 0\n```"
         if "You are the Reviewer" in system:
-            return "```python\ndef task_func():\n    return 1\n```"
+            return "- The implementation returns 0 but the plan requires returning 1."
         raise AssertionError("unexpected role prompt")
 
 
@@ -49,12 +51,13 @@ class _CapturingFakeLLM(_FakeLLM):
 class _FakeSocialCritic:
     def evaluate(self, payload, expected_agent_ids):  # noqa: ANN001
         assert payload["trajectory"]["schema"] == "s_memrl.social_bcb_trace.v1"
-        assert expected_agent_ids == ["planner", "coder", "reviewer"]
+        assert expected_agent_ids == ["planner", "coder", "reviewer", "coder_repair"]
         return CriticParseResult(
             agents={
                 "planner": AgentCredit(agent_id="planner", r_social=0.2),
                 "coder": AgentCredit(agent_id="coder", r_social=0.4),
                 "reviewer": AgentCredit(agent_id="reviewer", r_social=0.6),
+                "coder_repair": AgentCredit(agent_id="coder_repair", r_social=0.8),
             }
         )
 
@@ -124,6 +127,7 @@ def test_social_bcb_runner_returns_final_code_block_first(tmp_path: Path):
     assert "[PLANNER]" in raw
     assert "[CODER]" in raw
     assert "[REVIEWER]" in raw
+    assert "[CODER REPAIR]" in raw
 
     trace = extract_social_trace_payload(raw)
     assert trace["schema"] == "s_memrl.social_bcb_trace.v1"
@@ -132,8 +136,10 @@ def test_social_bcb_runner_returns_final_code_block_first(tmp_path: Path):
         "planner",
         "coder",
         "reviewer",
+        "coder_repair",
     ]
     assert trace["agents"][1]["phase"] == "implementation"
+    assert trace["agents"][3]["phase"] == "repair"
 
 
 def test_social_bcb_uses_role_specific_retrieval_contexts(tmp_path: Path):
@@ -167,6 +173,7 @@ def test_social_bcb_uses_role_specific_retrieval_contexts(tmp_path: Path):
     assert "Role-specific memory for Coder" not in llm.system_messages[0]
     assert "Role-specific memory for Coder" in llm.system_messages[1]
     assert "Role-specific memory for Reviewer" in llm.system_messages[2]
+    assert "Role-specific memory for Coder" in llm.system_messages[3]
 
 
 def test_social_bcb_hook_logs_social_credit(tmp_path: Path):
@@ -197,22 +204,23 @@ def test_social_bcb_hook_logs_social_credit(tmp_path: Path):
         phase="train",
     )
 
-    assert extra["sample"]["social_credit_avg"] == pytest.approx(0.4)
+    assert extra["sample"]["social_credit_avg"] == pytest.approx(0.5)
     assert extra["metadata"]["social_credit_by_agent"]["reviewer"] == 0.6
+    assert extra["metadata"]["social_credit_by_agent"]["coder_repair"] == 0.8
     assert extra["metadata"]["q_axes_version"] == "s_memrl.dual_q.v1"
     assert extra["metadata"]["q_private"] == 1.0
-    assert extra["metadata"]["q_social"] == pytest.approx(0.4)
+    assert extra["metadata"]["q_social"] == pytest.approx(0.5)
     assert extra["metadata"]["s_memrl_memory_tier"] == "shared"
     assert extra["metadata"]["s_memrl_owner_role"] == "global"
     role_memories = extra["metadata"]["s_memrl_role_memories"]
     assert [item["owner_role"] for item in role_memories] == ["planner", "coder", "reviewer"]
     assert role_memories[0]["q_social"] == pytest.approx(0.2)
     assert "Role output:" in role_memories[1]["trajectory"]
-    assert extra["sample"]["dual_q_updates"]["M1"]["q_social"] == pytest.approx(0.4)
+    assert extra["sample"]["dual_q_updates"]["M1"]["q_social"] == pytest.approx(0.5)
     assert len(memory.calls) == 1
     assert memory.calls[0]["retrieved_ids"] == ["M1"]
     assert memory.calls[0]["r_private"] == 1.0
-    assert memory.calls[0]["r_social"] == pytest.approx(0.4)
+    assert memory.calls[0]["r_social"] == pytest.approx(0.5)
     assert memory.calls[0]["source"] == "s_memrl_social_bcb_task"
     log = extra["logs"]["social_credit"]
     assert log["task_id"] == "BigCodeBench/1"
@@ -220,6 +228,7 @@ def test_social_bcb_hook_logs_social_credit(tmp_path: Path):
         "planner",
         "coder",
         "reviewer",
+        "coder_repair",
     ]
     assert log["dual_q_updates"]["M1"]["q_private"] == pytest.approx(0.3)
 
@@ -287,6 +296,7 @@ def test_social_bcb_extra_run_config_records_critic_settings(tmp_path: Path):
     assert cfg["critic_model"] == "critic-fake"
     assert cfg["critic_max_tokens"] == 4321
     assert cfg["enable_role_retrieval"] is True
+    assert cfg["enable_repair_loop"] is True
 
 
 def test_vendored_memrl_config_expands_environment(monkeypatch):

@@ -40,7 +40,7 @@ New S-MemRL extension:
 `_generate_raw()` with a lightweight multi-agent rollout:
 
 ```text
-Planner -> Coder -> Reviewer -> final code
+Planner -> Coder -> Reviewer -> Coder Repair -> final code
 ```
 
 The returned raw response starts with the final code block so the upstream
@@ -53,7 +53,7 @@ The transcript now contains both:
 - `[S-MEMRL TRACE JSON]`: one compact JSON object with schema
   `s_memrl.social_bcb_trace.v1`, agent ids, roles, phases, per-role outputs,
   and whether final code was extractable.
-- `[S-MEMRL TRACE TEXT]`: the readable Planner/Coder/Reviewer blocks for
+- `[S-MEMRL TRACE TEXT]`: the readable Planner/Coder/Reviewer/Coder Repair blocks for
   inspection and memory summarization.
 
 The critic receives a bounded view of this trace: long task prompts, role
@@ -77,6 +77,9 @@ This is a first bridge from MemRL to S-MemRL:
 - The social runner now performs role-specific retrieval for Planner, Coder,
   and Reviewer by default. Each role gets its own memory context and the trace
   records each role's selected memory ids.
+- Reviewer now produces repair feedback instead of acting as the final code
+  author. A Coder Repair step receives Planner notes, original code, and
+  Reviewer feedback, then emits the final code block.
 - The original MemRL `BCBRunner` remains available for baseline runs.
 
 This is not yet the complete S-MemRL algorithm:
@@ -230,6 +233,36 @@ The S-MemRL runner now writes explicit memory visibility metadata:
 This is the first implementation of the role-private/shared memory boundary. It
 still keeps the existing global task memory for MemRL compatibility and for
 shared-retrieval baselines.
+
+## Reviewer Repair Loop
+
+The social BCB rollout now uses:
+
+```text
+Planner -> Coder -> Reviewer -> Coder Repair -> final code
+```
+
+Semantics:
+
+- `Planner` extracts constraints and likely hidden-test risks.
+- `Coder` writes the initial implementation.
+- `Reviewer` gives concise actionable repair feedback and should not return a
+  full replacement solution.
+- `Coder Repair` applies the feedback and returns the final fenced Python code.
+
+The trace includes a fourth agent id, `coder_repair`, with role `Coder` and
+phase `repair`. It is included in LLM-MCA social credit assignment and in the
+task-level average `q_social`, while role-private memory creation remains scoped
+to Planner/Coder/Reviewer owner pools for now. Repair uses the Coder memory
+context, so Coder private/shared memories can influence both initial
+implementation and repair.
+
+CLI controls:
+
+- `run_social_bcb.py --disable_repair_loop` restores the previous
+  reviewer-final-code behavior.
+- `s_memrl.experiments.memrl_bcb_ablation.run --disable-repair-loop` applies
+  that setting to all ablation variants.
 
 WSL output behavior:
 

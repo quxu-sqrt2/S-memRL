@@ -52,6 +52,11 @@ def main() -> None:
     parser.add_argument("--eval-timeout", type=float, default=20.0)
     parser.add_argument("--untrusted-hard-timeout", type=float, default=40.0)
     parser.add_argument(
+        "--disable-repair-loop",
+        action="store_true",
+        help="Disable the Reviewer -> Coder Repair step for all variants.",
+    )
+    parser.add_argument(
         "--continue-on-error",
         action="store_true",
         help="Record a failed variant and continue with the remaining variants.",
@@ -94,6 +99,7 @@ def main() -> None:
         "critic_max_tokens": args.critic_max_tokens,
         "eval_timeout": args.eval_timeout,
         "untrusted_hard_timeout": args.untrusted_hard_timeout,
+        "enable_repair_loop": not args.disable_repair_loop,
         "continue_on_error": args.continue_on_error,
         "skip_existing": args.skip_existing,
         "heartbeat_seconds": args.heartbeat_seconds,
@@ -120,6 +126,7 @@ def main() -> None:
                 critic_max_tokens=args.critic_max_tokens,
                 eval_timeout=args.eval_timeout,
                 untrusted_hard_timeout=args.untrusted_hard_timeout,
+                enable_repair_loop=not args.disable_repair_loop,
                 skip_existing=args.skip_existing,
                 heartbeat_seconds=args.heartbeat_seconds,
             )
@@ -191,6 +198,7 @@ def run_variant(
     critic_max_tokens: int,
     eval_timeout: float,
     untrusted_hard_timeout: float,
+    enable_repair_loop: bool,
     skip_existing: bool,
     heartbeat_seconds: float,
 ) -> None:
@@ -230,6 +238,8 @@ def run_variant(
     ]
     if spec.disable_role_retrieval:
         command.append("--disable_role_retrieval")
+    if not enable_repair_loop:
+        command.append("--disable_repair_loop")
 
     env = os.environ.copy()
     vendor_path = str((repo_root / "vendor/memrl").resolve())

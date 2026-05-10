@@ -48,7 +48,8 @@ SOCIAL_SYSTEM_PROMPT = (
 S-MemRL multi-agent protocol:
 - Planner extracts constraints, edge cases, and implementation risks.
 - Coder implements the complete solution using the Planner's plan.
-- Reviewer checks the Coder's solution against the task and returns the final code.
+- Reviewer checks the Coder's solution and gives actionable repair feedback.
+- Coder Repair applies the Reviewer feedback and returns the final code.
 - The final answer must preserve the required function signature exactly.
 """
 )
@@ -79,9 +80,24 @@ Return exactly one fenced ```python code block and no prose.
 
 REVIEWER_PROMPT = """You are the Reviewer in a multi-agent coding team.
 
-Review the task, the Planner's notes, and the Coder's solution. If the solution is
-correct, repeat it unchanged. If it is wrong or incomplete, return a corrected
-complete solution.
+Review the task, the Planner's notes, and the Coder's solution. Do not return a
+full replacement solution. Give concise, actionable repair feedback for the Coder.
+Focus on:
+- signature/import/constant preservation
+- hidden edge cases
+- exact exception and return behavior
+- likely test failures
+
+Return concise bullets only. If the code appears correct, say "No repair needed"
+and name the strongest evidence.
+"""
+
+
+CODER_REPAIR_PROMPT = """You are the Coder Repair agent in a multi-agent coding team.
+
+Revise the Coder's solution using the Planner notes and Reviewer feedback. Preserve
+the required code prefix, imports, constants, function name, parameters, return
+type, and exception behavior.
 
 Return exactly one fenced ```python code block and no prose.
 """
@@ -100,6 +116,7 @@ class SocialBCBRunner(BCBRunner):
         critic_max_tokens: int = 4096,
         critic_max_retries: int = 1,
         enable_role_retrieval: bool = True,
+        enable_repair_loop: bool = True,
         **kwargs,
     ):
         self.enable_social_critic = bool(enable_social_critic)
@@ -109,6 +126,7 @@ class SocialBCBRunner(BCBRunner):
         self.critic_max_tokens = int(critic_max_tokens)
         self.critic_max_retries = int(critic_max_retries)
         self.enable_role_retrieval = bool(enable_role_retrieval)
+        self.enable_repair_loop = bool(enable_repair_loop)
         self._active_role_memory_contexts: Dict[str, str] = {}
         self._active_role_retrievals: Dict[str, Dict[str, Any]] = {}
         kwargs.setdefault("system_prompt", SOCIAL_SYSTEM_PROMPT)
@@ -233,8 +251,20 @@ class SocialBCBRunner(BCBRunner):
             user_content=self._compose_reviewer_input(prompt, planner_output, coder_output),
             memory_context=self._role_memory_context("reviewer", fallback=memory_context),
         )
+        repair_output = ""
+        if self.enable_repair_loop:
+            repair_output = self._call_role(
+                role_system_prompt=CODER_REPAIR_PROMPT,
+                user_content=self._compose_repair_input(
+                    prompt,
+                    planner_output,
+                    coder_output,
+                    reviewer_output,
+                ),
+                memory_context=self._role_memory_context("coder", fallback=memory_context),
+            )
 
-        final_source = reviewer_output or coder_output
+        final_source = repair_output or reviewer_output or coder_output
         final_code = extract_code_from_response(final_source)
         if not final_code:
             logger.warning("S-MemRL rollout produced no extractable final code.")
@@ -244,6 +274,7 @@ class SocialBCBRunner(BCBRunner):
             planner_output=planner_output,
             coder_output=coder_output,
             reviewer_output=reviewer_output,
+            repair_output=repair_output,
             role_retrievals=self._active_role_retrievals,
         )
 
@@ -318,12 +349,33 @@ class SocialBCBRunner(BCBRunner):
         )
 
     @staticmethod
+    def _compose_repair_input(
+        prompt: str,
+        planner_output: str,
+        coder_output: str,
+        reviewer_output: str,
+    ) -> str:
+        return "\n\n".join(
+            [
+                "[TASK]",
+                prompt,
+                "[PLANNER NOTES]",
+                planner_output or "(empty)",
+                "[ORIGINAL CODER SOLUTION]",
+                coder_output or "(empty)",
+                "[REVIEWER FEEDBACK]",
+                reviewer_output or "(empty)",
+            ]
+        )
+
+    @staticmethod
     def _compose_trace_response(
         *,
         final_code: str,
         planner_output: str,
         coder_output: str,
         reviewer_output: str,
+        repair_output: str = "",
         role_retrievals: Dict[str, Dict[str, Any]] | None = None,
     ) -> str:
         # Keep the final code block first because the upstream BCB runner extracts
@@ -333,6 +385,7 @@ class SocialBCBRunner(BCBRunner):
             planner_output=planner_output,
             coder_output=coder_output,
             reviewer_output=reviewer_output,
+            repair_output=repair_output,
             role_retrievals=role_retrievals,
         )
         return "\n\n".join(
@@ -347,6 +400,8 @@ class SocialBCBRunner(BCBRunner):
                 coder_output or "(empty)",
                 "[REVIEWER]",
                 reviewer_output or "(empty)",
+                "[CODER REPAIR]",
+                repair_output or "(empty)",
             ]
         ).strip()
 
@@ -536,6 +591,7 @@ class SocialBCBRunner(BCBRunner):
             "critic_max_tokens": self.critic_max_tokens,
             "critic_max_retries": self.critic_max_retries,
             "enable_role_retrieval": self.enable_role_retrieval,
+            "enable_repair_loop": self.enable_repair_loop,
         }
 
     @staticmethod
@@ -580,6 +636,7 @@ def build_social_trace_payload(
     planner_output: str,
     coder_output: str,
     reviewer_output: str,
+    repair_output: str = "",
     role_retrievals: Dict[str, Dict[str, Any]] | None = None,
 ) -> Dict[str, Any]:
     role_retrievals = role_retrievals or {}
@@ -608,6 +665,13 @@ def build_social_trace_payload(
                 "phase": "review",
                 "output": reviewer_output or "",
                 "retrieval": role_retrievals.get("reviewer", {}),
+            },
+            {
+                "agent_id": "coder_repair",
+                "role": "Coder",
+                "phase": "repair",
+                "output": repair_output or "",
+                "retrieval": role_retrievals.get("coder", {}),
             },
         ],
     }

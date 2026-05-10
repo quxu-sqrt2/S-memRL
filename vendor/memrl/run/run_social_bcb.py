@@ -148,6 +148,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Use the original shared BCB retrieval context instead of per-role retrieval.",
     )
+    p.add_argument(
+        "--disable_repair_loop",
+        action="store_true",
+        help="Disable the Reviewer -> Coder Repair step and use the previous reviewer-final-code path.",
+    )
     return p.parse_args()
 
 
@@ -311,6 +316,7 @@ def main() -> None:
         critic_max_tokens=int(args.critic_max_tokens),
         critic_max_retries=int(args.critic_max_retries),
         enable_role_retrieval=not bool(args.disable_role_retrieval),
+        enable_repair_loop=not bool(args.disable_repair_loop),
     )
 
     logger.info("S-MemRL BCB run_dir: %s", run_dir)
