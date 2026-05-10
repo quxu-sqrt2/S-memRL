@@ -374,3 +374,67 @@ Immediate next experimental implications:
 - Compare final accuracy and per-task transitions across epochs, not only final pass@1.
 - Inspect retrieved memory content for failed tasks to determine whether the memory is too generic, too same-task-specific, or simply not influential enough in the prompts.
 - Consider stronger memory intervention: higher `retrieve_k`, role-private memory pools, reviewer repair loops, or train/test transfer splits after the pipeline is stable.
+
+## 2026-05-10 Repair-loop role-retrieval sanity run
+
+Output:
+
+- `/home/ykz/smemrl-results/smemrl_repair_role_sanity_20260510`
+
+Command shape:
+
+```bash
+PYTHONPATH=/mnt/d/mywork/lwwgroup/S-MemRL/vendor/memrl \
+UV_PROJECT_ENVIRONMENT=/home/ykz/.venvs/s-memrl \
+OPENAI_BASE_URL=https://az.gptplus5.com/v1 \
+S_MEMRL_CHAT_MODEL=gpt-5 \
+uv run python -m s_memrl.experiments.memrl_bcb_ablation.run \
+  --output /home/ykz/smemrl-results/smemrl_repair_role_sanity_20260510 \
+  --task-count 2 \
+  --task-offset 1 \
+  --epochs 2 \
+  --variants role_retrieval \
+  --max-tokens 8192 \
+  --critic-max-tokens 4096 \
+  --eval-timeout 20 \
+  --untrusted-hard-timeout 40 \
+  --continue-on-error \
+  --heartbeat-seconds 30
+```
+
+Result:
+
+| Variant | Epoch 1 pass@1 | Epoch 2 pass@1 | Final pass |
+| --- | ---: | ---: | ---: |
+| `role_retrieval` | `1.00` | `1.00` | `2/2` |
+
+Run health:
+
+- No 401, 429, `APITimeoutError`, `APIConnectionError`, `RetryError`, traceback, or social critic failure was observed.
+- The recurring `None of PyTorch, TensorFlow >= 2.0, or Flax...` line is a benign transformers/tokenizer warning and did not affect the OpenAI-compatible API path.
+
+Mechanism checks:
+
+- The new rollout produced four trace agents in epoch 2:
+  - `planner`, role `Planner`, phase `planning`
+  - `coder`, role `Coder`, phase `implementation`
+  - `reviewer`, role `Reviewer`, phase `review`
+  - `coder_repair`, role `Coder`, phase `repair`
+- `final_code_present=true` for both epoch-2 samples.
+- Epoch 1 retrieved no memories, as expected for an empty store.
+- Epoch 2 retrieved role-private memories: each task selected `3` memories, one each for Planner, Coder, and Reviewer.
+- Epoch 2 dual-Q updates were role-attributed:
+  - Planner-selected memory updated from Planner social credit.
+  - Coder-selected memory updated from Coder social credit.
+  - Reviewer-selected memory updated from Reviewer social credit.
+- Final snapshot contains `16` memories:
+  - `4` shared/global memories
+  - `4` planner-private memories
+  - `4` coder-private memories
+  - `4` reviewer-private memories
+
+Interpretation:
+
+- This run validates the new S-MemRL v2 mechanics on real API calls: role-private memory creation, role-filtered retrieval, reviewer feedback, Coder Repair, social credit logging, and dual-Q updates all execute end-to-end.
+- This is still a sanity run, not an efficacy result, because the task count is only `2` and both tasks are easy for GPT-5.
+- The next meaningful experiment should compare repair-loop on/off and role-private on/off on a larger but still manageable split.
