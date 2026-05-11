@@ -438,3 +438,77 @@ Interpretation:
 - This run validates the new S-MemRL v2 mechanics on real API calls: role-private memory creation, role-filtered retrieval, reviewer feedback, Coder Repair, social credit logging, and dual-Q updates all execute end-to-end.
 - This is still a sanity run, not an efficacy result, because the task count is only `2` and both tasks are easy for GPT-5.
 - The next meaningful experiment should compare repair-loop on/off and role-private on/off on a larger but still manageable split.
+
+## 2026-05-12 Repair-loop 20-task ablation
+
+Output:
+
+- `/home/ykz/smemrl-results/smemrl_v2_repair_20task_20260511`
+
+Compared baseline:
+
+- `/home/ykz/smemrl-results/memrl_bcb_ablation_20task_robust_20260510_111254`
+
+Final aggregate:
+
+| Variant | Old no-repair final | Repair-loop final | Delta | Final failures |
+| --- | ---: | ---: | ---: | --- |
+| `no_memory` | `12/20` | `12/20` | `+0` | `8 wrong_answer` |
+| `shared_retrieval` | `12/20` | `11/20` | `-1` | `9 wrong_answer` |
+| `role_retrieval` | `12/20` | `12/20` | `+0` | `8 wrong_answer` |
+
+Run health:
+
+- No `HTTP 4xx/5xx`, 401, 429, `APITimeoutError`, `APIConnectionError`, `RetryError`, traceback, or child-process failure was observed in the runner logs.
+- All three variants completed `2` epochs and produced full `summary.json`, `aggregate_metrics.csv`, `task_failures.csv`, `samples.jsonl`, `memory_retrieval.jsonl`, and `social_credit.jsonl` artifacts.
+- Epoch-2 retrieval behaved as configured:
+  - `no_memory`: selected memory count `0` for all 20 tasks.
+  - `shared_retrieval`: selected memory count `1` for all 20 tasks.
+  - `role_retrieval`: selected memory count `3` for 19 tasks and `2` for 1 task, reflecting Planner/Coder/Reviewer role-private retrieval.
+
+Per-task movement versus the old no-repair 20-task run:
+
+| Variant | Epoch | Gained pass tasks | Lost pass tasks |
+| --- | ---: | --- | --- |
+| `no_memory` | `1` | `BigCodeBench/9`, `BigCodeBench/11` | `BigCodeBench/2` |
+| `no_memory` | `2` | `BigCodeBench/7` | `BigCodeBench/11` |
+| `shared_retrieval` | `1` | none | none |
+| `shared_retrieval` | `2` | none | `BigCodeBench/2` |
+| `role_retrieval` | `1` | `BigCodeBench/7` | `BigCodeBench/2` |
+| `role_retrieval` | `2` | `BigCodeBench/7` | `BigCodeBench/11` |
+
+Repair-loop activity:
+
+| Variant | Epoch 2 reviewer says "No repair needed" | Epoch 2 Coder Repair changed code | Epoch 2 unchanged failures |
+| --- | ---: | ---: | ---: |
+| `no_memory` | `18/20` | `3/20` | `6` |
+| `shared_retrieval` | `17/20` | `4/20` | `6` |
+| `role_retrieval` | `12/20` | `10/20` | `2` |
+
+Notable task-level observations:
+
+- `BigCodeBench/7` is the main positive repair-loop signal.
+  - It changed from fail to pass in both `no_memory` and `role_retrieval`.
+  - In `role_retrieval`, Reviewer gave actionable feedback about the expected empty-data exception behavior, and Coder Repair changed the implementation.
+- `BigCodeBench/11` is the main negative repair-loop signal.
+  - It changed from pass to fail in both `no_memory` and `role_retrieval`.
+  - Reviewer focused on stylistic or speculative risks such as broad `try/except`, global RNG mutation, validation order, and custom exception messages.
+  - The repaired code used a local `random.Random(0)` pattern, but the hidden tests expected values consistent with the original/random-mocked behavior; this made the repair direction harmful.
+- `shared_retrieval` lost `BigCodeBench/2`.
+  - Reviewer said "No repair needed".
+  - The code generated random lowercase keys and allowed duplicate-key overwrites, causing missing provided letters in hidden tests.
+  - This is not primarily a repair failure; it is a planning/review failure where the reviewer failed to catch a concrete interface invariant.
+- Role retrieval changed code much more often than shared/no-memory (`10/20` vs `3-4/20` in epoch 2), so role-private memory is influencing the process. The influence is not yet reliably beneficial.
+
+Interpretation:
+
+- This run does not show an accuracy gain from the current repair-loop design. The headline result remains essentially flat: `12/20`, `11/20`, `12/20`.
+- The result should not be read as "S-MemRL has no effect." It shows that the new mechanism changes collaborative behavior, especially under role-private retrieval, but the changed behavior is not well calibrated to hidden-test success.
+- The current reviewer is too conservative on many wrong answers: most epoch-2 samples still say "No repair needed", including some failures.
+- When the reviewer does intervene, it sometimes optimizes for general software-engineering cleanliness rather than benchmark-specific behavioral contracts. That creates harmful repairs like `BigCodeBench/11`.
+- The next engineering target should be to make the repair loop evidence-driven:
+  - Evaluate the initial Coder draft separately before repair.
+  - Provide the Reviewer with public-test failure output when available.
+  - Record `coder_pass`, `repair_pass`, and `repair_delta` as first-class metrics.
+  - Add reviewer-action categories such as `interface_contract`, `exception_contract`, `determinism`, `mocking_behavior`, `format`, and `style_only`.
+  - Penalize or ignore reviewer memories that repeatedly trigger `style_only` repairs without improving pass status.
