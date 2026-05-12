@@ -17,6 +17,18 @@
 - `shared_retrieval`: `/home/ykz/smemrl-results/smemrl_v2_repair_20task_20260511/shared_retrieval/.../20260511_194428_gpt-5_social-rl-on`
 - `role_retrieval`: `/home/ykz/smemrl-results/smemrl_v2_repair_20task_20260511/role_retrieval/.../20260511_224148_gpt-5_social-rl-on`
 
+Memory 没有在实验后清空。epoch 2 使用的记忆来自 epoch 1 snapshot，例如：
+
+```text
+.../epoch1/snapshot/1/cube/textual_memory.json
+```
+
+也可以在 final snapshot 中看到累计后的记忆：
+
+```text
+.../snapshot/final/cube/textual_memory.json
+```
+
 ## 1. 总体现象
 
 Epoch 2 中：
@@ -49,6 +61,22 @@ Epoch 2 中：
 - owner_role: `global`
 - q_social: `0.865`
 
+实际 memory 正文：
+
+```text
+Create a dictionary where keys are specified letters and values are lists of random integers.
+Then calculate the mean of these integers for each key and return a dictionary of these means.
+
+The function should output with:
+    dict: A dictionary where each key is a letter from the input list and the value is the mean of
+    a randomly generated list of integers (with each list having 1 to 10 integers ranging from 0 to 100).
+
+You should write self-contained code starting with:
+import random
+import numpy as np
+def task_func(LETTERS):
+```
+
 Planner 的关键判断：
 
 ```text
@@ -78,6 +106,30 @@ The dictionary should have all provided letters as keys.
 | Planner | `53c8462a-1817-43e5-a9f2-504e421f492e` | `BigCodeBench/3` | private/planner | `0.96` |
 | Coder | `d98fd0b9-8c3f-48ea-93d8-513eb04ae0cd` | `BigCodeBench/3` | private/coder | `0.94` |
 | Reviewer | `bf930eb0-0d9b-4723-9e93-574ec2548b2b` | `BigCodeBench/3` | private/reviewer | `0.93` |
+
+三条 role-private memory 的正文主体都来自 `BigCodeBench/3`，但分别带有不同 owner role。以 Planner memory 为例：
+
+```text
+Create a dictionary where keys are specified letters and values are lists of random integers.
+Then calculate the mean of these integers for each key and return a dictionary of these means.
+
+The function should output with:
+    dict: A dictionary where each key is a letter from the input list and the value is the mean of
+    a randomly generated list of integers (with each list having 1 to 10 integers ranging from 0 to 100).
+
+You should write self-contained code starting with:
+import random
+import numpy as np
+def task_func(LETTERS):
+
+[S-MemRL ROLE PRIVATE MEMORY KEY]
+
+Owner role: Planner
+
+Agent id: planner
+```
+
+这条 memory 的关键影响不是提供了答案，而是把相似任务中的 `LETTERS` 语义推向“specified letters / input list as keys”，这和 shared 版本里“生成随机 lowercase key 数量”的理解形成分叉。
 
 Planner 的关键判断：
 
@@ -132,6 +184,27 @@ return dict(sorted_items)
 - q_private: `-1.0`
 - q_social: `0.8425`
 
+实际 memory 正文：
+
+```text
+Find the best-selling product from a given CSV file with sales data.
+This function parses a CSV file assumed to have a header followed by rows containing two columns:
+'product' and 'quantity'. It computes the total sales per product and determines the product with
+the highest cumulative sales.
+
+The CSV file must include at least these two columns, where 'product' is the name of the product
+as a string and 'quantity' is the number of units sold as an integer.
+
+The function should output with:
+    str: The name of the top-selling product based on the total quantity sold.
+
+You should write self-contained code starting with:
+import csv
+import collections
+import operator
+def task_func(csv_file_path):
+```
+
 Planner 的关键判断：
 
 ```text
@@ -159,6 +232,32 @@ AssertionError: ValueError not raised
 | Planner | `cd01788f-fefc-4710-84ee-39ee82f18265` | `BigCodeBench/7` | private/planner | `0.74` |
 | Coder | `cb07db8d-4b46-4477-b53f-d62b911baa88` | `BigCodeBench/7` | private/coder | `0.82` |
 | Reviewer | `95c07715-48d2-46e7-8c0e-5ebdd1f4721e` | `BigCodeBench/7` | private/reviewer | `0.58` |
+
+实际 role-private memory 正文主体和 shared 类似，但带有 owner role 标记。Reviewer memory 例子：
+
+```text
+Find the best-selling product from a given CSV file with sales data.
+This function parses a CSV file assumed to have a header followed by rows containing two columns:
+'product' and 'quantity'. It computes the total sales per product and determines the product with
+the highest cumulative sales.
+
+The function should output with:
+    str: The name of the top-selling product based on the total quantity sold.
+
+You should write self-contained code starting with:
+import csv
+import collections
+import operator
+def task_func(csv_file_path):
+
+[S-MemRL ROLE PRIVATE MEMORY KEY]
+
+Owner role: Reviewer
+
+Agent id: reviewer
+```
+
+这里尤其值得展示 q 值冲突：shared memory 的 `q_private=-1.0` 但 `q_social=0.8425`，而 role variant 中 Reviewer private memory 的 `q_social=0.58`。这说明当前机制确实记录了“任务成败”和“社交贡献”的分离，但 promotion/retrieval 还不够会处理这种冲突。
 
 Reviewer 的关键反馈：
 
@@ -196,6 +295,23 @@ numeric conversion propagates ValueError appropriately, and tie-breaking is dete
 - owner_role: `global`
 - q_social: `0.88`
 
+实际 memory 正文：
+
+```text
+Converts elements in 'T1', a tuple of tuples containing string representations of integers,
+to integers and creates a list of random integers. The size of the list equals the sum of
+these integers. Returns the 25th, 50th, and 75th percentiles of this list.
+
+The function should output with:
+    tuple: A tuple (p25, p50, p75) representing the 25th, 50th, and 75th percentiles of the list.
+
+You should write self-contained code starting with:
+import numpy as np
+import itertools
+import random
+def task_func(T1, max_value=100):
+```
+
 Reviewer 判断：
 
 ```text
@@ -215,6 +331,31 @@ with correct bounds.
 | Planner | `10d0af1d-b792-48a5-8291-170c09ce9df8` | `BigCodeBench/11` | private/planner | `0.78` |
 | Coder | `c45c570a-d560-4172-9fca-c20f8e9f2a84` | `BigCodeBench/11` | shared/global | `0.675` |
 | Reviewer | `b5bebe2f-1cda-4c84-b305-5304ec27bda3` | `BigCodeBench/11` | private/reviewer | `0.80` |
+
+Reviewer private memory 正文：
+
+```text
+Converts elements in 'T1', a tuple of tuples containing string representations of integers,
+to integers and creates a list of random integers. The size of the list equals the sum of
+these integers. Returns the 25th, 50th, and 75th percentiles of this list.
+
+The function should output with:
+    tuple: A tuple (p25, p50, p75) representing the 25th, 50th, and 75th percentiles of the list.
+
+You should write self-contained code starting with:
+import numpy as np
+import itertools
+import random
+def task_func(T1, max_value=100):
+
+[S-MemRL ROLE PRIVATE MEMORY KEY]
+
+Owner role: Reviewer
+
+Agent id: reviewer
+```
+
+这条反例也说明：当前 role memory 正文还没有写成“不要破坏 benchmark mock/random 行为”这类程序性经验，所以 Reviewer 会基于自己的判断产生 style-oriented repair，而不是从 memory 中学到正确的行为契约。
 
 Reviewer 的关键反馈：
 
