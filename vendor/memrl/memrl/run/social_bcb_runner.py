@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
@@ -64,6 +65,9 @@ the final code. Focus on:
 - edge cases hidden tests are likely to check
 - implementation steps the Coder should follow
 
+Also list the specific tests you expect hidden tests to cover (e.g., "empty input",
+"duplicate keys", "negative values", "deterministic output with seed=0").
+
 Return concise bullet points only.
 """
 
@@ -78,18 +82,37 @@ Return exactly one fenced ```python code block and no prose.
 """
 
 
+# ============================================
+# P0 FIX: Reviewer CRITICAL RULES + JSON output
+# ============================================
 REVIEWER_PROMPT = """You are the Reviewer in a multi-agent coding team.
 
-Review the task, the Planner's notes, and the Coder's solution. Do not return a
-full replacement solution. Give concise, actionable repair feedback for the Coder.
-Focus on:
-- signature/import/constant preservation
-- hidden edge cases
-- exact exception and return behavior
-- likely test failures
+Your job: catch functional bugs that cause test failures. NOT to improve code style.
 
-Return concise bullets only. If the code appears correct, say "No repair needed"
-and name the strongest evidence.
+CRITICAL RULES — violating any rule means you fail your role:
+1. NEVER propose style-only changes (renaming variables, reformatting, reordering imports,
+   adding type hints where not required, changing docstring style). These are FORBIDDEN.
+2. NEVER change deterministic or mock-sensitive behavior unless the specification EXPLICITLY
+   requires it. Forbidden examples:
+   - Changing random.seed(0) to random.Random(0) or np.random.default_rng()
+   - Changing fixed string outputs to formatted strings
+   - Changing exception message text unless the spec demands an exact message
+   - Adding input validation that the spec does not request
+3. ONLY flag issues that would cause a test to FAIL. If all tests would pass, say so clearly.
+4. When you DO find a functional bug, propose the MINIMAL concrete fix. One-line changes preferred.
+5. If uncertain whether an issue is real or stylistic, DO NOT mention it.
+
+Output format — strict JSON:
+{
+  "verdict": "PASS" | "FAIL" | "UNCERTAIN",
+  "issue_category": "interface_contract" | "exception_contract" | "determinism" | "mocking_behavior" | "logic_error" | "none",
+  "required_fixes": ["string describing ONE minimal fix per item. Empty if PASS."],
+  "rationale": "one sentence explaining the verdict"
+}
+
+If verdict is PASS: required_fixes must be empty, final_answer is "No repair needed".
+If verdict is FAIL: required_fixes must have at least one item, final_answer is the first fix.
+If verdict is UNCERTAIN: required_fixes empty, final_answer is "No repair needed".
 """
 
 
@@ -101,6 +124,107 @@ type, and exception behavior.
 
 Return exactly one fenced ```python code block and no prose.
 """
+
+
+# ============================================
+# P0 FIX: Reviewer output parser
+# ============================================
+@dataclass(frozen=True)
+class ReviewerVerdict:
+    verdict: str  # "PASS" | "FAIL" | "UNCERTAIN"
+    issue_category: str
+    required_fixes: List[str]
+    rationale: str
+    final_answer: str
+    raw_output: str
+
+
+def parse_reviewer_output(raw: str) -> ReviewerVerdict:
+    """Parse Reviewer JSON output with fallback."""
+    raw = raw.strip()
+    if not raw:
+        return ReviewerVerdict(
+            verdict="UNCERTAIN",
+            issue_category="none",
+            required_fixes=[],
+            rationale="Reviewer produced empty output",
+            final_answer="No repair needed",
+            raw_output=raw,
+        )
+
+    # Try to extract JSON from markdown code blocks or raw text
+    json_text = raw
+    # Look for ```json ... ``` block
+    json_match = re.search(r"```(?:json)?\s*(.*?)```", raw, re.DOTALL)
+    if json_match:
+        json_text = json_match.group(1).strip()
+    else:
+        # Look for first { ... } block
+        brace_match = re.search(r"\{.*\}", raw, re.DOTALL)
+        if brace_match:
+            json_text = brace_match.group(0).strip()
+
+    try:
+        data = json.loads(json_text)
+    except json.JSONDecodeError:
+        # Fallback: treat as old-style free text
+        lowered = raw.lower()
+        if "no repair needed" in lowered or "appears correct" in lowered:
+            return ReviewerVerdict(
+                verdict="PASS",
+                issue_category="none",
+                required_fixes=[],
+                rationale="Legacy format: reviewer found no issues",
+                final_answer="No repair needed",
+                raw_output=raw,
+            )
+        return ReviewerVerdict(
+            verdict="UNCERTAIN",
+            issue_category="none",
+            required_fixes=[],
+            rationale=f"Failed to parse reviewer JSON: {json_text[:100]}",
+            final_answer="No repair needed",
+            raw_output=raw,
+        )
+
+    verdict = str(data.get("verdict", "UNCERTAIN")).upper()
+    if verdict not in {"PASS", "FAIL", "UNCERTAIN"}:
+        verdict = "UNCERTAIN"
+
+    issue_category = str(data.get("issue_category", "none"))
+    required_fixes = data.get("required_fixes", [])
+    if not isinstance(required_fixes, list):
+        required_fixes = []
+    required_fixes = [str(f) for f in required_fixes if f]
+
+    rationale = str(data.get("rationale", ""))
+
+    if verdict == "FAIL" and required_fixes:
+        final_answer = required_fixes[0]
+    else:
+        final_answer = "No repair needed"
+
+    return ReviewerVerdict(
+        verdict=verdict,
+        issue_category=issue_category,
+        required_fixes=required_fixes,
+        rationale=rationale,
+        final_answer=final_answer,
+        raw_output=raw,
+    )
+
+
+def should_skip_repair(verdict: ReviewerVerdict) -> bool:
+    """Return True if repair should be skipped (PASS, UNCERTAIN, or style-only)."""
+    if verdict.verdict in {"PASS", "UNCERTAIN"}:
+        return True
+    if verdict.verdict == "FAIL" and not verdict.required_fixes:
+        return True
+    # Treat certain categories as style-only even if reviewer claims FAIL
+    style_only_categories = {"format", "style_only", "documentation"}
+    if verdict.issue_category in style_only_categories:
+        return True
+    return False
 
 
 class SocialBCBRunner(BCBRunner):
@@ -235,6 +359,9 @@ class SocialBCBRunner(BCBRunner):
             },
         }
 
+    # ============================================
+    # P0 FIX: _generate_raw with conditional repair
+    # ============================================
     def _generate_raw(self, prompt: str, *, memory_context: str = "") -> str:
         planner_output = self._call_role(
             role_system_prompt=PLANNER_PROMPT,
@@ -246,36 +373,53 @@ class SocialBCBRunner(BCBRunner):
             user_content=self._compose_coder_input(prompt, planner_output),
             memory_context=self._role_memory_context("coder", fallback=memory_context),
         )
-        reviewer_output = self._call_role(
+        
+        # Reviewer with structured output
+        reviewer_raw = self._call_role(
             role_system_prompt=REVIEWER_PROMPT,
             user_content=self._compose_reviewer_input(prompt, planner_output, coder_output),
             memory_context=self._role_memory_context("reviewer", fallback=memory_context),
         )
+        reviewer_verdict = parse_reviewer_output(reviewer_raw)
+
+        # Log reviewer action for metrics
+        logger.info(
+            "S-MemRL reviewer verdict for task: verdict=%s category=%s fixes=%d skip_repair=%s",
+            reviewer_verdict.verdict,
+            reviewer_verdict.issue_category,
+            len(reviewer_verdict.required_fixes),
+            should_skip_repair(reviewer_verdict),
+        )
+
+        # Conditional repair: only repair on real FAIL with fixes
         repair_output = ""
-        if self.enable_repair_loop:
+        if self.enable_repair_loop and not should_skip_repair(reviewer_verdict):
             repair_output = self._call_role(
                 role_system_prompt=CODER_REPAIR_PROMPT,
                 user_content=self._compose_repair_input(
                     prompt,
                     planner_output,
                     coder_output,
-                    reviewer_output,
+                    reviewer_verdict.final_answer,  # Only pass the first fix, not all raw output
                 ),
                 memory_context=self._role_memory_context("coder", fallback=memory_context),
             )
 
-        final_source = repair_output or reviewer_output or coder_output
+        # Use repair output if available, else coder output, else reviewer output
+        final_source = repair_output or coder_output
         final_code = extract_code_from_response(final_source)
         if not final_code:
             logger.warning("S-MemRL rollout produced no extractable final code.")
 
+        # Build trace with reviewer verdict metadata
         return self._compose_trace_response(
             final_code=final_code,
             planner_output=planner_output,
             coder_output=coder_output,
-            reviewer_output=reviewer_output,
+            reviewer_output=reviewer_raw,  # Keep raw for trace inspection
             repair_output=repair_output,
             role_retrievals=self._active_role_retrievals,
+            reviewer_verdict=reviewer_verdict,
         )
 
     def _role_memory_context(self, agent_id: str, *, fallback: str) -> str:
@@ -353,7 +497,7 @@ class SocialBCBRunner(BCBRunner):
         prompt: str,
         planner_output: str,
         coder_output: str,
-        reviewer_output: str,
+        reviewer_feedback: str,
     ) -> str:
         return "\n\n".join(
             [
@@ -364,10 +508,13 @@ class SocialBCBRunner(BCBRunner):
                 "[ORIGINAL CODER SOLUTION]",
                 coder_output or "(empty)",
                 "[REVIEWER FEEDBACK]",
-                reviewer_output or "(empty)",
+                reviewer_feedback or "(empty)",
             ]
         )
 
+    # ============================================
+    # P0 FIX: _compose_trace_response with verdict metadata
+    # ============================================
     @staticmethod
     def _compose_trace_response(
         *,
@@ -377,6 +524,7 @@ class SocialBCBRunner(BCBRunner):
         reviewer_output: str,
         repair_output: str = "",
         role_retrievals: Dict[str, Dict[str, Any]] | None = None,
+        reviewer_verdict: ReviewerVerdict | None = None,
     ) -> str:
         # Keep the final code block first because the upstream BCB runner extracts
         # the first fenced code block from raw_response.
@@ -387,6 +535,7 @@ class SocialBCBRunner(BCBRunner):
             reviewer_output=reviewer_output,
             repair_output=repair_output,
             role_retrievals=role_retrievals,
+            reviewer_verdict=reviewer_verdict,
         )
         return "\n\n".join(
             [
@@ -630,6 +779,9 @@ class SocialBCBRunner(BCBRunner):
         }
 
 
+# ============================================
+# P0 FIX: build_social_trace_payload with verdict
+# ============================================
 def build_social_trace_payload(
     *,
     final_code: str,
@@ -638,9 +790,10 @@ def build_social_trace_payload(
     reviewer_output: str,
     repair_output: str = "",
     role_retrievals: Dict[str, Dict[str, Any]] | None = None,
+    reviewer_verdict: ReviewerVerdict | None = None,
 ) -> Dict[str, Any]:
     role_retrievals = role_retrievals or {}
-    return {
+    payload: Dict[str, Any] = {
         "schema": SOCIAL_TRACE_SCHEMA,
         "final_code_present": bool((final_code or "").strip()),
         "role_retrieval": role_retrievals,
@@ -675,6 +828,15 @@ def build_social_trace_payload(
             },
         ],
     }
+    if reviewer_verdict is not None:
+        payload["reviewer_verdict"] = {
+            "verdict": reviewer_verdict.verdict,
+            "issue_category": reviewer_verdict.issue_category,
+            "required_fixes_count": len(reviewer_verdict.required_fixes),
+            "rationale": reviewer_verdict.rationale,
+            "repair_skipped": should_skip_repair(reviewer_verdict),
+        }
+    return payload
 
 
 def extract_social_trace_payload(raw_response: str) -> Dict[str, Any]:
